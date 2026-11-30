@@ -145,6 +145,13 @@ pub fn deinit(self: *App) void {
     assert(self.font_grid_set.count() == 0);
     self.font_grid_set.deinit();
 
+    // Free what's left in the mailbox. All surfaces are gone, so nothing
+    // else can be pushed.
+    while (self.mailbox.pop(global.io())) |message| switch (message) {
+        .surface_message => |msg| msg.message.deinit(),
+        else => {},
+    };
+
     // Clean up our render device. This must happen after all surfaces
     // are gone since their renderers borrow it.
     if (self.device) |dev| dev.deinit(self.alloc);
@@ -289,8 +296,7 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
                 },
             ),
             .new_window => |msg| try self.newWindow(rt_app, msg),
-            .close => |surface| self.closeSurface(surface),
-            .surface_message => |msg| try self.surfaceMessage(msg.surface, msg.message),
+            .surface_message => |msg| try self.surfaceMessage(msg.surface_id, msg.message),
 
             // If we're quitting, then we set the quit flag and stop
             // draining the mailbox immediately. This lets us defer
@@ -303,11 +309,6 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
             },
         }
     }
-}
-
-pub fn closeSurface(self: *App, surface: *Surface) void {
-    if (!self.hasSurface(surface)) return;
-    surface.close();
 }
 
 pub fn focusSurface(self: *App, surface: *Surface) void {
@@ -528,17 +529,14 @@ pub fn performAllAction(
     }
 }
 
-/// Handle a window message
-fn surfaceMessage(self: *App, surface: *Surface, msg: apprt.surface.Message) !void {
-    // We want to ensure our window is still active. Window messages
-    // are quite rare and we normally don't have many windows so we do
-    // a simple linear search here.
-    if (self.hasSurface(surface)) {
-        try surface.handleMessage(msg);
-    }
-
-    // Window was not found, it probably quit before we handled the message.
-    // Not a problem.
+/// Handle a surface message
+fn surfaceMessage(self: *App, surface_id: u64, msg: apprt.surface.Message) !void {
+    // The surface may have closed before we handled the message.
+    const surface = self.findSurfaceByID(surface_id) orelse {
+        msg.deinit();
+        return;
+    };
+    try surface.handleMessage(msg);
 }
 
 fn hasSurface(self: *const App, surface: *const Surface) bool {
@@ -567,21 +565,21 @@ pub const Message = union(enum) {
     /// Create a new terminal window.
     new_window: NewWindow,
 
-    /// Close a surface. This notifies the runtime that a surface
-    /// should close.
-    close: *Surface,
-
     /// Quit
     quit: void,
 
-    /// A message for a specific surface.
+    /// A message for a specific surface. The surface may be freed, and its
+    /// address reused, before the message is handled.
     surface_message: struct {
-        surface: *Surface,
+        surface_id: u64,
         message: apprt.surface.Message,
     },
 
     const NewWindow = struct {
-        /// The parent surface
+        /// The parent surface. It must be alive when the message is
+        /// handled, so only set it when calling `newWindow` directly. A
+        /// message in the mailbox can outlive its surface, and the
+        /// surface's address can be reused by a new one.
         parent: ?*Surface = null,
     };
 
