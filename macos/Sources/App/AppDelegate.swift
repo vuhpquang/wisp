@@ -250,6 +250,12 @@ class AppDelegate: NSObject,
         // the app with upstream Ghostty. Wisp updates from its checkout instead.
         WispUpdater.shared.start()
         WispChangelog.showIfUpdated()
+
+        // Wisp: how the last run ended and anonymous usage data (Pulse).
+        let runState = WispRunState.shared
+        runState.begin(version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0")
+        let telemetry = WispTelemetry.start()
+        if let ending = runState.previousRunEnded { telemetry.recordPreviousRunEnding(ending) }
         installAgentMonitorMenuItem()
         SuperNodeController.installMenuItem()
 
@@ -445,6 +451,10 @@ class AppDelegate: NSObject,
         // so remove them all now. In the future we may want to be
         // more selective and only remove surface-targeted notifications.
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+
+        // Wisp: a normal quit (see WispRunState), and the last telemetry batch.
+        WispTelemetry.shared?.applicationWillTerminate()
+        WispRunState.shared.end()
     }
 
     /// This is called when the application is already open and someone double-clicks the icon

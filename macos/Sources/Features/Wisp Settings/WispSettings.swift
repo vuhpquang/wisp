@@ -205,6 +205,7 @@ final class WispSettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func show() {
+        WispTelemetry.featureOpened("settings")
         WispSettings.shared.reload()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
@@ -219,7 +220,7 @@ struct WispSettingsView: View {
     @State private var selection: Pane = .appearance
 
     enum Pane: CaseIterable, Identifiable {
-        case appearance, window, terminal, tabs, keyboard, quickTerminal
+        case appearance, window, terminal, tabs, keyboard, quickTerminal, privacy
 
         var id: Self { self }
 
@@ -231,6 +232,7 @@ struct WispSettingsView: View {
             case .tabs: "Tabs"
             case .keyboard: "Keyboard"
             case .quickTerminal: "Quick Terminal"
+            case .privacy: "Privacy"
             }
         }
 
@@ -242,6 +244,7 @@ struct WispSettingsView: View {
             case .tabs: "sidebar.left"
             case .keyboard: "keyboard"
             case .quickTerminal: "rectangle.topthird.inset.filled"
+            case .privacy: "hand.raised"
             }
         }
     }
@@ -285,6 +288,7 @@ struct WispSettingsView: View {
                 case .tabs: tabs
                 case .keyboard: WispKeybindingsView().padding(12)
                 case .quickTerminal: WispQuickTerminalSettings()
+                case .privacy: WispPrivacySettings()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -106,6 +106,7 @@ final class SuperNodeController: NSWindowController, NSWindowDelegate, Observabl
 
     private func show(from source: NSWindow?) {
         guard let window, let ghostty else { return }
+        WispTelemetry.featureOpened("supernode")
 
         let source = source ?? NSApp.keyWindow ?? NSApp.mainWindow
         if let source, source !== window, source.windowController is BaseTerminalController {

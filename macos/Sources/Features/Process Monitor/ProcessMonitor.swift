@@ -108,6 +108,7 @@ final class ProcessMonitorWindowController: NSWindowController, NSWindowDelegate
     }
 
     func show(tab: ProcessMonitorModel.Tab?) {
+        WispTelemetry.featureOpened("process_monitor")
         if let tab { model.tab = tab }
         model.start()
         showWindow(nil)

@@ -183,6 +183,7 @@ final class AgentMonitorWindowController: NSWindowController, NSWindowDelegate {
         if window?.isVisible == true {
             window?.close()
         } else {
+            WispTelemetry.featureOpened("agent_monitor")
             model.start()
             showWindow(nil)
         }

@@ -121,6 +121,7 @@ final class OutputSharer: NSObject {
     }
 
     @objc private func askAgent(_ sender: NSMenuItem) {
+        WispTelemetry.featureOpened("share_output")
         guard let request = sender.representedObject as? AgentRequest else { return }
         let prompt = Self.prompt(for: request.payload)
 

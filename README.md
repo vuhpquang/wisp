@@ -44,6 +44,16 @@
 - **Quick terminal** on a global shortcut, sized and placed as you like.
 - **In-app updates**: Wisp tells you when there's something new and rebuilds itself.
 
+## Privacy
+
+Wisp sends anonymous usage data to [Pulse](https://pulse.vuhpquang.com), the developer's own
+analytics service: launches, updates, crashes (the error type and the function that crashed),
+how many tabs closed at once because their programs were killed, and which Wisp features are
+opened. It comes with a random install ID, the Wisp and macOS versions and the Mac model. It never
+includes commands, folders, file names or anything shown in a terminal; the server estimates the
+city from the IP address and doesn't store the address. Turn it off in **Settings → Privacy →
+Share anonymous usage data**. Details: [vuhpquang.com/privacy](https://vuhpquang.com/privacy).
+
 ## Install
 
 Download the latest `Wisp-x.y.z.zip` from [Releases](../../releases), unzip it and move
