@@ -27,6 +27,8 @@ struct ClosedTab: Codable, Identifiable, Equatable {
     var agentSessions: Int = 0
     /// When a Claude Code session was last seen running in the tab.
     var agentSeenAt: Date?
+    /// A pinned tab (a tile shared by every workspace) is pinned again when reopened.
+    var isPinned: Bool?
 }
 
 /// Recently closed tabs, kept across restarts (owner, 2026-12-21: tabs lost when every program in Wisp
@@ -208,7 +210,8 @@ final class TabHistoryStore: ObservableObject {
             closedAt: now,
             reason: .closed,
             agentSessions: agents,
-            agentSeenAt: agentSeenAt)
+            agentSeenAt: agentSeenAt,
+            isPinned: terminal?.isTabPinned == true ? true : nil)
     }
 
     // MARK: Telemetry
@@ -272,6 +275,7 @@ final class TabHistoryStore: ObservableObject {
             if let terminal = window as? TerminalWindow {
                 if let id = closed.workspaceID { terminal.workspaceID = id }
                 if let group = TabGroupStore.shared.group(closed.groupID) { terminal.tabGroupID = group.id }
+                if closed.isPinned == true { terminal.isTabPinned = true }
             }
             first = first ?? window
             anchor = window
@@ -541,6 +545,7 @@ struct TabRecentlyClosedMenu: View {
         var parts = [String(tab.title.prefix(40))]
         if let directory = tab.directory, directory != tab.title { parts.append(String(directory.suffix(40))) }
         var text = parts.joined(separator: " — ")
+        if tab.isPinned == true { text += " · Pinned" }
         if tab.agentSessions > 0 { text += tab.agentSessions == 1 ? " · Claude Code" : " · \(tab.agentSessions) Claude Code" }
         return text
     }

@@ -72,6 +72,18 @@ struct TabHistoryTests {
         #expect(batches == [["f"], ["e"], ["d"], ["c", "b", "a"]])
     }
 
+    @Test func keepsPinnedFlagAndShowsIt() throws {
+        var tab = ClosedTab(title: "logs", directory: "~/x", tab: .init(cwd: "~/x"), closedAt: Date(), reason: .closed)
+        #expect(TabRecentlyClosedMenu.title(tab) == "logs — ~/x")
+        tab.isPinned = true
+        let decoded = try JSONDecoder().decode(ClosedTab.self, from: JSONEncoder().encode(tab))
+        #expect(decoded.isPinned == true)
+        #expect(TabRecentlyClosedMenu.title(decoded) == "logs — ~/x · Pinned")
+        // Entries saved before the flag existed still load.
+        let old = #"{"id":"6F1C3C1E-2C1B-4B7E-9E59-2A1B2C3D4E5F","title":"t","tab":{},"closedAt":0,"reason":"closed","agentSessions":0}"#
+        #expect(try JSONDecoder().decode(ClosedTab.self, from: Data(old.utf8)).isPinned == nil)
+    }
+
     @Test func countsAgentPanes() {
         let pane = TabLayout.Pane(split: .init(direction: "right", panes: [
             .init(cwd: "~", run: "claude --resume x"),
