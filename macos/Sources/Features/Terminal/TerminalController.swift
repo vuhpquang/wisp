@@ -1253,6 +1253,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     }
 
     override func windowWillClose(_ notification: Notification) {
+        // Wisp: keep the tab in Recently Closed (TabHistory.swift).
+        if let window { TabHistoryStore.shared.windowWillClose(window) }
         super.windowWillClose(notification)
         cancelPendingInitialPresentation()
         self.relabelTabs()

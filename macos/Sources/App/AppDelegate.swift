@@ -251,11 +251,12 @@ class AppDelegate: NSObject,
         WispUpdater.shared.start()
         WispChangelog.showIfUpdated()
 
-        // Wisp: how the last run ended and anonymous usage data (Pulse).
+        // Wisp: how the last run ended, anonymous usage data (Pulse) and Recently Closed tabs.
         let runState = WispRunState.shared
         runState.begin(version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0")
         let telemetry = WispTelemetry.start()
         if let ending = runState.previousRunEnded { telemetry.recordPreviousRunEnding(ending) }
+        TabHistoryStore.shared.start(previousRunEnded: runState.previousRunEnded)
         installAgentMonitorMenuItem()
         SuperNodeController.installMenuItem()
 
@@ -453,6 +454,7 @@ class AppDelegate: NSObject,
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
 
         // Wisp: a normal quit (see WispRunState), and the last telemetry batch.
+        TabHistoryStore.shared.isTerminating = true
         WispTelemetry.shared?.applicationWillTerminate()
         WispRunState.shared.end()
     }

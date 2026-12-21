@@ -103,6 +103,7 @@ final class TabSleepStore: ObservableObject {
             tab: tab,
             groupID: (window as? TerminalWindow)?.tabGroupID,
             position: window.tabGroup?.windows.firstIndex(of: window)))
+        TabHistoryStore.shared.suppressNextClose(window)
         controller.closeTab(nil)
     }
 

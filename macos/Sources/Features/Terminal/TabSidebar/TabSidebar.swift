@@ -544,6 +544,13 @@ final class TabSidebarModel: ObservableObject {
         (window?.windowController as? TerminalController)?.newTab(nil)
     }
 
+    /// Open recently closed tabs again (`TabHistoryStore`).
+    func reopenClosed(_ ids: [ClosedTab.ID]) {
+        guard let window else { return }
+        TabHistoryStore.shared.reopen(ids, from: window)
+        reload()
+    }
+
     /// The tab being renamed in place, set by double-clicking it or from its
     /// menu. The row shows a text field while it's set.
     @Published var renamingID: Tab.ID?
@@ -706,6 +713,7 @@ final class TabSidebarModel: ObservableObject {
     }
 
     func unload(_ id: Tab.ID) {
+        WispTelemetry.featureOpened("unload_tab")
         guard let target = window(for: id) else { return }
         do {
             try TabSleepStore.shared.unload(target)
@@ -819,6 +827,7 @@ final class TabSidebarModel: ObservableObject {
     }
 
     func promptNewWorkspace() {
+        WispTelemetry.featureOpened("new_workspace")
         promptWorkspace(title: "New Workspace", name: "", icon: "") { [weak self] name, icon in
             let workspace = TabWorkspaceStore.shared.create(name: name, icon: icon)
             self?.switchWorkspace(workspace.id)
@@ -880,7 +889,7 @@ final class TabSidebarModel: ObservableObject {
         let workspace = store.active
         let layoutTabs = tabWindows
             .filter { ($0 as? TerminalWindow)?.isTabPinned != true && store.workspaceID(of: $0) == workspace.id }
-            .compactMap(Self.layoutTab(of:))
+            .compactMap { Self.layoutTab(of: $0) }
 
         do {
             try TabLayoutStore.save(TabLayout(name: workspace.name, icon: workspace.icon, tabs: layoutTabs))
@@ -892,6 +901,7 @@ final class TabSidebarModel: ObservableObject {
     /// Open a layout as a workspace. If a workspace with the layout's name already
     /// has tabs, switch to it instead of opening the tabs again.
     func openLayout(_ layout: TabLayout) {
+        WispTelemetry.featureOpened("open_layout")
         let store = TabWorkspaceStore.shared
         if let existing = store.workspaces.first(where: { $0.name == layout.name }),
            tabCount(in: existing.id) > 0 {
@@ -940,29 +950,36 @@ final class TabSidebarModel: ObservableObject {
         return controller
     }
 
-    /// Describe an open tab as a layout tab: its splits, title and color.
-    static func layoutTab(of window: NSWindow) -> TabLayout.Tab? {
+    /// Describe an open tab as a layout tab: its splits, title and color. `run` gives the command a
+    /// pane runs when the tab opens again (Recently Closed resumes Claude Code sessions with it).
+    static func layoutTab(
+        of window: NSWindow,
+        run: (Ghostty.SurfaceView) -> String? = { _ in nil }
+    ) -> TabLayout.Tab? {
         guard let controller = window.windowController as? TerminalController,
               let root = controller.surfaceTree.root else { return nil }
         let color = (window as? TerminalWindow)?.tabColor ?? .none
-        let pane = layoutPane(root)
+        let pane = layoutPane(root, run: run)
         return TabLayout.Tab(
             title: controller.titleOverride,
             cwd: pane.cwd,
-            run: nil,
+            run: pane.run,
             color: color == .none ? nil : color.localizedName.lowercased(),
             split: pane.split)
     }
 
     /// Convert a split tree node to a layout pane.
-    private static func layoutPane(_ node: SplitTree<Ghostty.SurfaceView>.Node) -> TabLayout.Pane {
+    private static func layoutPane(
+        _ node: SplitTree<Ghostty.SurfaceView>.Node,
+        run: (Ghostty.SurfaceView) -> String?
+    ) -> TabLayout.Pane {
         switch node {
         case .leaf(let view):
-            return .init(cwd: view.pwd.map { ($0 as NSString).abbreviatingWithTildeInPath })
+            return .init(cwd: view.pwd.map { ($0 as NSString).abbreviatingWithTildeInPath }, run: run(view))
         case .split(let split):
             return .init(split: .init(
                 direction: split.direction == .horizontal ? "right" : "down",
-                panes: [layoutPane(split.left), layoutPane(split.right)]))
+                panes: [layoutPane(split.left, run: run), layoutPane(split.right, run: run)]))
         }
     }
 
@@ -1657,6 +1674,10 @@ private struct TabWorkspaceBar: View {
 
                 Button("Save Workspace as Layout", action: model.saveWorkspaceAsLayout)
                 Button("Edit Layouts File…") { TabLayoutStore.openFile() }
+
+                Divider()
+
+                TabRecentlyClosedMenu(model: model)
 
                 Divider()
 

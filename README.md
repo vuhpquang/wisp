@@ -26,6 +26,10 @@
   folders and splits.
 - **Layouts**: save a workspace's tabs and splits to `~/.config/ghostty/tab-layouts.json`, add a
   command to run per pane, and reopen it in one click.
+- **Recently Closed** (in the workspace **+** menu): reopen tabs you closed, or that closed because
+  their programs exited or were killed, in their folders, splits, workspace and group. Tabs that
+  were running Claude Code come back resuming the same session (`claude --resume`). Tabs that closed
+  together reopen together, and the tabs open when Wisp crashed are offered after the next launch.
 
 **Knowing what's going on**
 
