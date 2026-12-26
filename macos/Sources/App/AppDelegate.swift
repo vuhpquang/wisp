@@ -263,6 +263,8 @@ class AppDelegate: NSObject,
         let telemetry = WispTelemetry.start()
         if let ending = runState.previousRunEnded { telemetry.recordPreviousRunEnding(ending) }
         TabHistoryStore.shared.start(previousRunEnded: runState.previousRunEnded)
+        // A terminal ready for the first ⌘T, started after launch so the window comes up first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [ghostty] in TabWarm.prepare(ghostty) }
         installAgentMonitorMenuItem()
         SuperNodeController.installMenuItem()
 

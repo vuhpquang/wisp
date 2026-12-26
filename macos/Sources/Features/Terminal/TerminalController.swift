@@ -441,8 +441,14 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             return nil
         }
 
-        // Create a new window and add it to the parent
-        let controller = TerminalController.init(ghostty, withBaseConfig: baseConfig)
+        // Create a new window and add it to the parent. A terminal that is already running
+        // (TabWarm) is used when it can stand in for the new one, so the prompt is ready at once.
+        let controller: TerminalController
+        if let warm = TabWarm.take(ghostty, inheriting: baseConfig) {
+            controller = TerminalController(ghostty, withSurfaceTree: SplitTree(view: warm))
+        } else {
+            controller = TerminalController.init(ghostty, withBaseConfig: baseConfig)
+        }
         controller.isBackgroundOpaque = parentController.isBackgroundOpaque
         guard let window = controller.window else { return controller }
 
