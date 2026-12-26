@@ -2162,6 +2162,7 @@ private struct TabSidebarRow: View {
     var showsWorkspace = false
     @ObservedObject private var state = TabSidebarState.shared
     @State private var isHovering = false
+    @State private var isOverClose = false
     @State private var draft = ""
     @FocusState private var titleFocused: Bool
 
@@ -2235,11 +2236,12 @@ private struct TabSidebarRow: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
-                        .frame(width: 16, height: 16)
+                        .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                .onHover { isOverClose = $0 }
                 .help("Close Tab")
             } else if commandKey.isHeld, let number = tab.keyEquivalent.last(where: \.isNumber) {
                 // Only the number, and only while ⌘ is held.
@@ -2263,7 +2265,8 @@ private struct TabSidebarRow: View {
         // Selecting happens on the first click so it isn't delayed while
         // waiting to see whether a second click follows.
         .onTapGesture(count: 2) { model.rename(tab.id) }
-        .simultaneousGesture(TapGesture().onEnded { if !isRenaming { model.click(tab.id) } })
+        // A click on the close mark closes the tab; it must not also select it.
+        .simultaneousGesture(TapGesture().onEnded { if !isRenaming && !isOverClose { model.click(tab.id) } })
         .onChange(of: model.renamingID) { id in
             guard id == tab.id else { return }
             draft = model.editableTitle(tab.id)
