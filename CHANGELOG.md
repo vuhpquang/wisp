@@ -4,6 +4,32 @@ Wisp's own changes. The terminal underneath follows upstream Ghostty, merged wee
 Wisp shows the new sections of this file after it updates itself; the build scripts
 take the version from the first heading.
 
+## Unreleased
+
+### Updates
+- The update banner offers Snooze 1 day, Skip this version and Skip all. Background checks stay
+  quiet about an update you put off; Check for Updates always shows it again.
+
+### Tabs
+- Tab rows show their ⌘1–⌘9 number only while ⌘ is held, not all the time.
+- A button next to the tab search pins or collapses the sidebar (⌘E does the same).
+- The close mark on a tab is easier to hit, and closing it doesn't select the tab first.
+
+### SuperNode
+- The bottom bar is icons only, each with its name on hover. Zoom is a menu, and Auto Arrange
+  tidies the nodes into a grid.
+- Mouse wheel zooms at the pointer; a trackpad scroll pans; ⌘ + scroll zooms. Middle or right
+  drag pans; a plain right-click still opens the menu.
+- Connector tool (C): connection points appear on every node. Drag from one to another node to
+  connect them. Each connection can be one way, two ways, no arrow, or dashed one way.
+- Dropping a connection on empty canvas opens the menu to create a node there.
+
+### Quitting
+- Quitting lists the jobs still running in Wisp's terminals (dev servers, watchers, agents) and
+  asks before ending them, so nothing keeps running in the background after Wisp quits.
+- Quitting ends the SuperNode tmux sessions; their nodes come back from the saved canvas next launch,
+  but agents must be started again.
+
 ## 0.3.5 - 2026-11-21
 
 ### Updates
