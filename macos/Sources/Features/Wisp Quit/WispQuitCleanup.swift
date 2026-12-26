@@ -11,7 +11,15 @@ import Foundation
 /// except the shells (`login`, zsh, bash…), which Ghostty already handles. Apps
 /// (`.app` bundles) are never listed.
 enum WispQuitCleanup {
-    private static var pendingPIDs: [pid_t] = []
+    /// A job the user agreed to end, identified by pid and start time. A pid
+    /// alone can be reused by another process while we wait, so every signal
+    /// checks that the start time still matches.
+    private struct Job {
+        let pid: pid_t
+        let started: timeval
+    }
+
+    private static var pendingJobs: [Job] = []
 
     /// Shells and login processes: Ghostty's own quit prompt covers them.
     private static let shellNames: Set<String> = ["login", "zsh", "bash", "sh", "fish", "dash", "tcsh"]
@@ -21,7 +29,7 @@ enum WispQuitCleanup {
     static func confirmLeftovers() -> NSApplication.TerminateReply? {
         let found = runningJobs()
         guard !found.isEmpty else {
-            pendingPIDs = []
+            pendingJobs = []
             return nil
         }
 
@@ -34,21 +42,41 @@ enum WispQuitCleanup {
         alert.addButton(withTitle: "Cancel")
 
         guard alert.runModal() == .alertFirstButtonReturn else {
-            pendingPIDs = []
+            pendingJobs = []
             return .terminateCancel
         }
-        pendingPIDs = found
+        pendingJobs = found.compactMap(identify)
         return nil
     }
 
-    /// Ends the jobs the user agreed to end. Runs as Wisp quits.
+    /// Ends the jobs the user agreed to end. Runs as Wisp quits. Each signal is
+    /// sent only if the pid still belongs to the job the user saw in the list.
     static func endConfirmedLeftovers() {
-        let pids = pendingPIDs
-        pendingPIDs = []
-        guard !pids.isEmpty else { return }
-        for pid in pids { kill(pid, SIGTERM) }
+        let jobs = pendingJobs
+        pendingJobs = []
+        guard !jobs.isEmpty else { return }
+        for job in jobs where isSameJob(job) { kill(job.pid, SIGTERM) }
         usleep(300_000)
-        for pid in pids where kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+        // A job that has exited no longer has a start time, so isSameJob is false for it.
+        for job in jobs where isSameJob(job) { kill(job.pid, SIGKILL) }
+    }
+
+    private static func identify(_ pid: pid_t) -> Job? {
+        guard let started = startTime(pid) else { return nil }
+        return Job(pid: pid, started: started)
+    }
+
+    private static func isSameJob(_ job: Job) -> Bool {
+        guard let now = startTime(job.pid) else { return false }
+        return now.tv_sec == job.started.tv_sec && now.tv_usec == job.started.tv_usec
+    }
+
+    private static func startTime(_ pid: pid_t) -> timeval? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        return info.kp_proc.p_starttime
     }
 
     /// The jobs under Wisp's process, excluding shells and apps.
