@@ -455,6 +455,21 @@ final class SuperNodeController: NSWindowController, NSWindowDelegate, Observabl
             canvas.save()
             canvas.saveScrollback(waiting: true)
         }
+        endTmuxSessions()
+    }
+
+    /// Quitting ends the tmux server that runs the node terminals, and the
+    /// processes in it. Otherwise it keeps running after Wisp quits, and macOS
+    /// reports the app as "Running in Background". The canvases and their
+    /// scrollback were saved above, so the nodes come back on the next launch.
+    private func endTmuxSessions() {
+        guard SuperNodeTmux.executable != nil else { return }
+        if let server = SuperNodeUsage.tmuxProcesses().server {
+            let targets = ProcessSampler.descendants(of: server, parents: ProcessSampler.parents())
+                .filter { $0 != server }
+            for pid in Set(targets) { ProcessSampler.signal(pid, SIGKILL) }
+        }
+        SuperNodeTmux.run(["kill-server"])
     }
 
     /// A terminal on any open canvas, for notifications to find when clicked.
