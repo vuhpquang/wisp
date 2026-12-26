@@ -1327,18 +1327,33 @@ struct TabSidebarView: View {
     @ObservedObject var model: TabSidebarModel
     @ObservedObject private var store = TabWorkspaceStore.shared
     @ObservedObject private var sleepStore = TabSleepStore.shared
+    @ObservedObject private var state = TabSidebarState.shared
     @State private var dragging: TabSidebarModel.DragItem?
     @State private var dropTarget: TabSidebarModel.DropTarget?
     @State private var query = ""
 
     var body: some View {
         VStack(spacing: 0) {
-            TabSidebarSearchField(query: $query, focusRequest: model.searchFocusRequest, onCancel: model.focusTerminal) {
-                if let first = model.search(query).first {
-                    if !first.isPinned { TabWorkspaceStore.shared.activate(first.workspaceID) }
-                    model.select(first.id)
-                    query = ""
+            HStack(spacing: 4) {
+                TabSidebarSearchField(query: $query, focusRequest: model.searchFocusRequest, onCancel: model.focusTerminal) {
+                    if let first = model.search(query).first {
+                        if !first.isPinned { TabWorkspaceStore.shared.activate(first.workspaceID) }
+                        model.select(first.id)
+                        query = ""
+                    }
                 }
+                // Pin or collapse the sidebar (⌘E does the same).
+                Button {
+                    _ = state.togglePinned()
+                } label: {
+                    Image(systemName: state.isPinned ? "sidebar.left" : "sidebar.right")
+                        .font(.system(size: 12))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help(state.isPinned ? "Collapse Sidebar (⌘E)" : "Pin Sidebar (⌘E)")
             }
             .padding(.horizontal, 8)
             .padding(.top, 8)
@@ -2141,6 +2156,7 @@ private struct FloatingSidebarBackground: ViewModifier {
 }
 
 private struct TabSidebarRow: View {
+    @ObservedObject private var commandKey = TabCommandKeyMonitor.shared
     let tab: TabSidebarModel.Tab
     @ObservedObject var model: TabSidebarModel
     var showsWorkspace = false
@@ -2225,10 +2241,11 @@ private struct TabSidebarRow: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help("Close Tab")
-            } else if !tab.keyEquivalent.isEmpty {
-                Text(tab.keyEquivalent)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
+            } else if commandKey.isHeld, let number = tab.keyEquivalent.last(where: \.isNumber) {
+                // Only the number, and only while ⌘ is held.
+                Text(String(number))
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 10)
