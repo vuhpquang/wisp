@@ -991,7 +991,10 @@ extension TerminalWindow: TabTitleEditorDelegate {
         _ editor: TabTitleEditor,
         canRenameTabFor targetWindow: NSWindow
     ) -> Bool {
-        targetWindow.windowController is BaseTerminalController
+        // Wisp: the hidden native tab bar keeps its buttons over the titlebar, where
+        // they would take double-clicks meant to zoom the window. Renaming with
+        // the sidebar falls back to the dialog.
+        !usesVerticalTabs && targetWindow.windowController is BaseTerminalController
     }
 
     func tabTitleEditor(
