@@ -38,8 +38,7 @@ enum TabWarm {
         // `text:` sends the keys as typed. A paste would leave the command at the prompt
         // (the shell has bracketed paste on), so the Return is sent with it.
         let command = "cd -- \(quoted(directory)) && clear"
-        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\")
-        _ = MainActor.assumeIsolated { view.surfaceModel?.perform(action: "text:\(escaped)\\r") }
+        _ = MainActor.assumeIsolated { view.surfaceModel?.perform(action: "text:\(command)\\r") }
         adjustFontSize(of: view, to: config?.fontSize)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + nextDelay) { prepare(ghostty) }
@@ -61,15 +60,17 @@ enum TabWarm {
     }
 
     /// An absolute path to an existing folder with no control characters, quotes or backslashes.
-    private static func isPlainFolder(_ path: String) -> Bool {
-        guard path.hasPrefix("/"), !path.contains("'"), !path.contains("\\") else { return false }
+    /// Checked on UTF-8 bytes, not Characters: `'` followed by a combining mark is one Character, and
+    /// `String.contains` would miss the quote.
+    static func isPlainFolder(_ path: String) -> Bool {
+        guard path.utf8.first == 0x2F, !path.utf8.contains(0x27), !path.utf8.contains(0x5C) else { return false }
         guard !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return false }
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
-    /// A string for the shell, in single quotes.
+    /// The folder in single quotes. `isPlainFolder` has already rejected quotes and backslashes.
     private static func quoted(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        "'" + text + "'"
     }
 }
