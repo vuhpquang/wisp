@@ -4,7 +4,15 @@ Wisp's own changes. The terminal underneath follows upstream Ghostty, merged wee
 Wisp shows the new sections of this file after it updates itself; the build scripts
 take the version from the first heading.
 
-## Unreleased
+## 0.3.6 - 2026-12-26
+
+### Performance
+- A new tab opens faster. Wisp keeps one terminal ready in the background, so the next ⌘T shows its
+  prompt at once, in the folder you're in.
+- With many Claude Code sessions open, the sidebar and tab history update less often. A session's
+  spinning title no longer redraws the sidebar several times a second. In a test with 15 tabs and
+  5 busy sessions, CPU use fell from about 24% to about 20%.
+- Tabs restored at launch open one after another, not all at once.
 
 ### Updates
 - The update banner offers Snooze 1 day, Skip this version and Skip all. Background checks stay
