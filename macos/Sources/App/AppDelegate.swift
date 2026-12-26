@@ -451,6 +451,10 @@ class AppDelegate: NSObject,
             }
         }
 
+        // Wisp: processes left running by terminals would keep macOS showing
+        // "Running in Background". Ask first and end what the user agrees to.
+        if let reply = WispQuitCleanup.confirmLeftovers() { return reply }
+
         // If our app says we don't need to confirm, we can exit now.
         if !ghostty.needsConfirmQuit { return .terminateNow }
 
@@ -467,6 +471,7 @@ class AppDelegate: NSObject,
         TabHistoryStore.shared.isTerminating = true
         WispTelemetry.shared?.applicationWillTerminate()
         WispRunState.shared.end()
+        WispQuitCleanup.endConfirmedLeftovers()
     }
 
     /// This is called when the application is already open and someone double-clicks the icon
