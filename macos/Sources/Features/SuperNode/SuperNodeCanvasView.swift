@@ -31,6 +31,11 @@ final class SuperNodeCanvasModel: ObservableObject {
     @Published var isBoard = false
     @Published var showsMinimap = UserDefaults.standard.object(forKey: SuperNodeMinimap.visibleKey) as? Bool ?? true
     @Published var showsChat = false
+    /// The connector tool is on: nodes show their connection points and a
+    /// drag from one of them makes a connection.
+    @Published var connecting = false
+    /// The arrow style for new connections.
+    @Published var connectorArrow: SuperNodeArrow = .forward
 }
 
 /// Holds the node views. Its bounds are scaled and offset to pan and zoom.
@@ -63,7 +68,10 @@ final class SuperNodeCanvasView: NSView {
     private var minimapTrailing: NSLayoutConstraint?
 
     private var selectedEdge: UUID?
-    private var linkDrag: (from: SuperNodeNodeView, to: CGPoint)?
+    var linkDrag: (from: SuperNodeNodeView, to: CGPoint)?
+    /// Connection points and the line being dragged. Sits above the nodes, in
+    /// the world, and takes only the clicks on a connection point.
+    let portLayer = SuperNodePortLayer()
     private var panStart: (point: NSPoint, origin: CGPoint)?
     private var movingGroupMembers: [SuperNodeNodeView] = []
     private var nextZOrder = 0
@@ -87,6 +95,10 @@ final class SuperNodeCanvasView: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
         wantsLayer = true
         addSubview(world)
+        portLayer.canvas = self
+        // Huge so it covers any world position; it only draws and hits near ports.
+        portLayer.frame = CGRect(x: -1_000_000, y: -1_000_000, width: 2_000_000, height: 2_000_000)
+        world.addSubview(portLayer)
 
         let hint = SuperNodePassthroughHostingView(rootView: SuperNodeEmptyHint())
         hint.translatesAutoresizingMaskIntoConstraints = false
@@ -210,6 +222,7 @@ final class SuperNodeCanvasView: NSView {
             origin: document.origin,
             size: NSSize(width: bounds.width / zoom, height: bounds.height / zoom))
         model.zoom = zoom
+        portLayer.needsDisplay = true
         needsDisplay = true
     }
 
@@ -278,15 +291,73 @@ final class SuperNodeCanvasView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // Scrolling over a terminal scrolls the terminal; over the canvas it
-        // pans. Holding ⌘ zooms, like a mouse wheel in most canvas apps.
-        if event.modifierFlags.contains(.command) {
+        // Like Figma: a trackpad's two-finger scroll pans, a mouse wheel zooms
+        // at the pointer, and ⌘ + scroll zooms on either. Over a terminal the
+        // terminal gets the scroll instead.
+        let zooms = event.modifierFlags.contains(.command) || !event.hasPreciseScrollingDeltas
+        if zooms {
             let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 200 : event.scrollingDeltaY / 20
             setZoom(zoom * (1 + delta), anchor: convert(event.locationInWindow, from: nil))
             return
         }
-        let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
-        pan(by: CGSize(width: event.scrollingDeltaX * scale, height: event.scrollingDeltaY * scale))
+        pan(by: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+    }
+
+    // MARK: Pan with the middle or right button, as in Figma
+
+    private var buttonPan: (start: NSPoint, origin: CGPoint, moved: Bool)?
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2 else { return super.otherMouseDown(with: event) }
+        buttonPan = (convert(event.locationInWindow, from: nil), document.origin, false)
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        guard buttonPan != nil else { return super.otherMouseDragged(with: event) }
+        dragPan(with: event)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard buttonPan != nil else { return super.otherMouseUp(with: event) }
+        endPan()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        // A right-drag pans; a plain right-click still opens the menu.
+        buttonPan = (convert(event.locationInWindow, from: nil), document.origin, false)
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        guard buttonPan != nil else { return super.rightMouseDragged(with: event) }
+        dragPan(with: event)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        guard let buttonPan else { return super.rightMouseUp(with: event) }
+        self.buttonPan = nil
+        if !buttonPan.moved, let menu = menu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        }
+        scheduleSave()
+    }
+
+    private func dragPan(with event: NSEvent) {
+        guard var pan = buttonPan else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if !pan.moved, hypot(point.x - pan.start.x, point.y - pan.start.y) > 3 {
+            pan.moved = true
+            buttonPan = pan
+        }
+        guard pan.moved else { return }
+        document.origin = CGPoint(
+            x: pan.origin.x - (point.x - pan.start.x) / zoom,
+            y: pan.origin.y - (point.y - pan.start.y) / zoom)
+        applyTransform()
+    }
+
+    private func endPan() {
+        buttonPan = nil
+        scheduleSave()
     }
 
     override func magnify(with event: NSEvent) {
@@ -375,25 +446,38 @@ final class SuperNodeCanvasView: NSView {
             let (path, mid, end, direction) = path(from: from.item.frame, to: to.item.frame)
             let selected = edge.id == selectedEdge
             let color = edgeColor(edge)
+            let arrow = edge.arrow ?? .forward
             color.withAlphaComponent(selected ? 1 : 0.75).setStroke()
             path.lineWidth = selected ? 3 : 2
+            if arrow == .dashed { path.setLineDash([6, 4], count: 2, phase: 0) }
             path.stroke()
-            drawArrow(at: end, direction: direction, color: color)
+            path.setLineDash([], count: 0, phase: 0)
+            if arrow != .none {
+                drawArrow(at: end, direction: direction, color: color)
+            }
+            if arrow == .both {
+                // The same path walked backwards ends at the start node.
+                let (_, _, start, backwards) = self.path(from: to.item.frame, to: from.item.frame)
+                drawArrow(at: start, direction: backwards, color: color)
+            }
             if let label = edge.label, !label.isEmpty {
                 drawLabel(label, at: mid, color: color)
             }
         }
 
         drawSubagentConnectors()
+    }
 
-        if let linkDrag {
-            let target = CGRect(origin: linkDrag.to, size: CGSize(width: 1, height: 1))
-            let (path, _, _, _) = path(from: linkDrag.from.item.frame, to: target)
-            NSColor.controlAccentColor.setStroke()
-            path.lineWidth = 2
-            path.setLineDash([6, 4], count: 2, phase: 0)
-            path.stroke()
-        }
+    /// The line being dragged from a connection point. Drawn by the port
+    /// layer, which sits above the nodes.
+    func drawLinkPreview() {
+        guard let linkDrag else { return }
+        let target = CGRect(origin: linkDrag.to, size: CGSize(width: 1, height: 1))
+        let (path, _, _, _) = path(from: linkDrag.from.item.frame, to: target)
+        NSColor.controlAccentColor.setStroke()
+        path.lineWidth = 2
+        path.setLineDash([6, 4], count: 2, phase: 0)
+        path.stroke()
     }
 
     private func drawArrow(at point: NSPoint, direction: CGVector, color: NSColor) {
@@ -495,6 +579,16 @@ final class SuperNodeCanvasView: NSView {
         // Delete removes the selected connection.
         if let selectedEdge, event.keyCode == 51 || event.keyCode == 117 {
             removeEdge(selectedEdge)
+            return
+        }
+        // C toggles the connector tool, Esc leaves it.
+        if model.connecting, event.keyCode == 53 {
+            setConnecting(false)
+            return
+        }
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
+           event.charactersIgnoringModifiers == "c" {
+            setConnecting(!model.connecting)
             return
         }
         super.keyDown(with: event)
@@ -1080,13 +1174,52 @@ final class SuperNodeCanvasView: NSView {
         guard let linkDrag else { return }
         self.linkDrag = nil
         needsDisplay = true
+        portLayer.needsDisplay = true
         let point = worldPoint(for: event)
         // Prefer the topmost node under the pointer; groups only if nothing else.
         let target = nodeViews
             .filter { $0 !== linkDrag.from && $0.item.frame.contains(point) }
             .max { $0.zOrder < $1.zOrder }
-        guard let target else { return }
+        guard let target else {
+            // Dropped on empty canvas: offer the nodes to create there, as Figma does.
+            NSMenu.popUpContextMenu(addMenu(at: point), with: event, for: self)
+            return
+        }
         connect(linkDrag.from, to: target)
+    }
+
+    /// Connection points: the middle of each side of a node.
+    static func ports(of frame: CGRect) -> [CGPoint] {
+        [
+            CGPoint(x: frame.midX, y: frame.minY),
+            CGPoint(x: frame.midX, y: frame.maxY),
+            CGPoint(x: frame.minX, y: frame.midY),
+            CGPoint(x: frame.maxX, y: frame.midY),
+        ]
+    }
+
+    /// The node and connection point under a world point, while the connector
+    /// tool is on.
+    func port(at point: CGPoint) -> (node: SuperNodeNodeView, point: CGPoint)? {
+        guard model.connecting else { return nil }
+        let radius = 9 / zoom
+        for view in nodeViews.reversed() where view.item.kind != .group {
+            for port in Self.ports(of: view.item.frame)
+            where hypot(port.x - point.x, port.y - point.y) <= radius {
+                return (view, port)
+            }
+        }
+        return nil
+    }
+
+    /// Turns the connector tool on or off. Off hides the connection points.
+    func setConnecting(_ on: Bool) {
+        model.connecting = on
+        portLayer.needsDisplay = true
+    }
+
+    func setConnectorArrow(_ arrow: SuperNodeArrow) {
+        model.connectorArrow = arrow
     }
 
     func connect(_ from: SuperNodeNodeView, to: SuperNodeNodeView, label: String? = nil) {
@@ -1094,7 +1227,8 @@ final class SuperNodeCanvasView: NSView {
             ($0.from == from.item.id && $0.to == to.item.id) || ($0.from == to.item.id && $0.to == from.item.id)
         }) else { return }
         checkpoint("Connect")
-        document.edges.append(SuperNodeEdge(from: from.item.id, to: to.item.id, label: label))
+        let arrow = model.connectorArrow == .forward ? nil : model.connectorArrow
+        document.edges.append(SuperNodeEdge(from: from.item.id, to: to.item.id, label: label, arrow: arrow))
         if let diff = to as? SuperNodeDiffView { diff.reload() }
         needsDisplay = true
         documentDidChange()
@@ -1972,64 +2106,88 @@ final class SuperNodeMenuItem: NSMenuItem {
 
 // MARK: - SwiftUI overlays
 
-/// The floating bar at the bottom of the canvas for adding nodes and zooming.
+/// The floating bar at the bottom of the canvas: icons only, each with its
+/// name on hover. Zoom and the rarely used views sit in menus.
 struct SuperNodeDock: View {
     weak var canvas: SuperNodeCanvasView?
     @ObservedObject var model: SuperNodeCanvasModel
 
     var body: some View {
         HStack(spacing: 2) {
-            button("terminal", "New terminal") { canvas?.addNode(.terminal) }
+            button("terminal", "Terminal") { canvas?.addNode(.terminal) }
             Menu {
                 ForEach(SuperNodeAgent.allCases, id: \.self) { agent in
                     Button(agent.name) { canvas?.addNode(.agent, agent: agent) }
                 }
             } label: {
                 Image(systemName: "sparkles")
-                    .frame(width: 28, height: 26)
+                    .frame(width: 30, height: 28)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("New agent")
-            button("note.text", "New note") { canvas?.addNode(.note) }
-            button("plusminus", "New diff") { canvas?.addDiff(at: nil) }
-            button("doc.text", "Open a file") { canvas?.openFile(at: nil) }
-            button("globe", "New web page") { canvas?.addNode(.web) }
-            button("square.dashed", "New group") { canvas?.addNode(.group) }
+            .help("Agent")
+            button("note.text", "Note") { canvas?.addNode(.note) }
+            button("plusminus", "Diff") { canvas?.addDiff(at: nil) }
 
             Divider().frame(height: 18).padding(.horizontal, 6)
 
-            button(model.isBoard ? "point.3.connected.trianglepath.dotted" : "rectangle.split.3x1",
-                   model.isBoard ? "Show the canvas (⌘⇧B)" : "Show the board (⌘⇧B)") { canvas?.toggleBoard() }
-
-            // Zooming is for the canvas.
-            if !model.isBoard {
-                Divider().frame(height: 18).padding(.horizontal, 6)
-
-                button("minus.magnifyingglass", "Zoom out") { canvas?.zoomOut() }
-                Button {
-                    canvas?.setZoom(1)
+            // The connector tool, with the arrow style for new connections.
+            HStack(spacing: 0) {
+                button("arrow.up.right", "Connector (C)", active: model.connecting) {
+                    canvas?.setConnecting(!model.connecting)
+                }
+                Menu {
+                    ForEach(SuperNodeArrow.allCases, id: \.self) { arrow in
+                        Button {
+                            canvas?.setConnectorArrow(arrow)
+                        } label: {
+                            Text((model.connectorArrow == arrow ? "✓ " : "") + arrow.name)
+                        }
+                    }
                 } label: {
-                    Text("\(Int((model.zoom * 100).rounded()))%")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .frame(width: 42, height: 26)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .frame(width: 12, height: 28)
                 }
-                .buttonStyle(.plain)
-                .help("Reset zoom")
-                button("plus.magnifyingglass", "Zoom in") { canvas?.zoomIn() }
-                button("arrow.up.left.and.arrow.down.right", "Zoom to fit") { canvas?.zoomToFit() }
-                button(model.showsMinimap ? "map.fill" : "map", model.showsMinimap ? "Hide the minimap" : "Show the minimap") {
-                    canvas?.toggleMinimap()
-                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Arrow style")
             }
 
             Divider().frame(height: 18).padding(.horizontal, 6)
 
-            button(model.showsChat ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right",
-                   model.showsChat ? "Hide the chat (⌘J)" : "Ask Claude to change the canvas (⌘J)") {
-                canvas?.toggleChat()
+            Menu {
+                Button("Zoom In") { canvas?.zoomIn() }
+                Button("Zoom Out") { canvas?.zoomOut() }
+                Button("Zoom to Fit") { canvas?.zoomToFit() }
+                Button("Reset to 100%") { canvas?.setZoom(1) }
+            } label: {
+                Text("\(Int((model.zoom * 100).rounded()))%")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .frame(minWidth: 44, minHeight: 28)
             }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Zoom")
+
+            button("square.grid.2x2", "Auto Arrange") { canvas?.autoArrange() }
+
+            Divider().frame(height: 18).padding(.horizontal, 6)
+
+            Menu {
+                Button(model.isBoard ? "Show Canvas" : "Show Board") { canvas?.toggleBoard() }
+                Button(model.showsMinimap ? "Hide Minimap" : "Show Minimap") { canvas?.toggleMinimap() }
+                Button(model.showsChat ? "Hide Chat" : "Ask Claude to Change the Canvas") { canvas?.toggleChat() }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: 30, height: 28)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("More")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -2038,17 +2196,19 @@ struct SuperNodeDock: View {
         .shadow(color: .black.opacity(0.25), radius: 10, y: 3)
     }
 
-    private func button(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
+    private func button(_ symbol: String, _ help: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .frame(width: 28, height: 26)
+                .frame(width: 30, height: 28)
                 .contentShape(Rectangle())
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary.opacity(active ? 0.16 : 0)))
         }
         .buttonStyle(.plain)
         .help(help)
     }
 }
-
 /// A hosting view that never takes clicks, so they reach the canvas below.
 private final class SuperNodePassthroughHostingView<Content: View>: NSHostingView<Content> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

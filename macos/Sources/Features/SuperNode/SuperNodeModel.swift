@@ -147,6 +147,29 @@ struct SuperNodeEdge: Codable, Identifiable, Equatable {
     var from: UUID
     var to: UUID
     var label: String?
+    /// nil is `.forward`, so canvases saved before arrow styles still load.
+    var arrow: SuperNodeArrow?
+}
+
+/// How a connection's ends are drawn.
+enum SuperNodeArrow: String, Codable, CaseIterable {
+    /// One way, from → to.
+    case forward
+    /// Both ways, ↔.
+    case both
+    /// No arrowhead, a plain line.
+    case none
+    /// One way, drawn dashed.
+    case dashed
+
+    var name: String {
+        switch self {
+        case .forward: "One way"
+        case .both: "Two ways"
+        case .none: "No arrow"
+        case .dashed: "Dashed, one way"
+        }
+    }
 }
 
 enum SuperNodeColor: String, Codable, CaseIterable {
