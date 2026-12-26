@@ -22,6 +22,10 @@ enum TabWarm {
     /// (the new tab has its own command, input or environment).
     static func take(_ ghostty: Ghostty.App, inheriting config: Ghostty.SurfaceConfiguration?) -> Ghostty.SurfaceView? {
         guard let view else { return nil }
+        // The folder is typed into the shell, so only a plain existing folder may be used. Anything
+        // else (a path with control characters, quotes or backslashes) gets a normal new terminal.
+        let directory = config?.workingDirectory ?? NSHomeDirectory()
+        guard isPlainFolder(directory) else { return nil }
         if let config {
             guard (config.command ?? "").isEmpty,
                   config.initialInput == nil,
@@ -31,7 +35,6 @@ enum TabWarm {
 
         // The new tab starts where the focused terminal is, as a tab inherits it. The warm terminal's
         // own folder isn't predictable, so it always changes to the folder (home when there is none).
-        let directory = config?.workingDirectory ?? NSHomeDirectory()
         // `text:` sends the keys as typed. A paste would leave the command at the prompt
         // (the shell has bracketed paste on), so the Return is sent with it.
         let command = "cd -- \(quoted(directory)) && clear"
@@ -55,6 +58,14 @@ enum TabWarm {
         let action = size > defaultSize ? "increase_font_size" : "decrease_font_size"
         let command = "\(action):\(String(format: "%g", Double(delta)))"
         _ = ghostty_surface_binding_action(surface, command, UInt(command.utf8.count))
+    }
+
+    /// An absolute path to an existing folder with no control characters, quotes or backslashes.
+    private static func isPlainFolder(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), !path.contains("'"), !path.contains("\\") else { return false }
+        guard !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return false }
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     /// A string for the shell, in single quotes.
