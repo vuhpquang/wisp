@@ -1980,6 +1980,8 @@ pub const TerminalData = enum(c_int) {
     clipboard_write_max_bytes = 40,
     mouse_shape = 41,
     memory_usage = 42,
+    mouse_shift_capture = 43,
+    modify_other_keys_state_2 = 44,
 
     _,
 
@@ -1991,10 +1993,12 @@ pub const TerminalData = enum(c_int) {
             .cursor_pending_wrap,
             .cursor_visible,
             .mouse_tracking,
+            .mouse_shift_capture,
             .viewport_active,
             .vt_processing_error,
             .vt_ground,
             .cursor_at_prompt,
+            .modify_other_keys_state_2,
             => bool,
             .mouse_shape => mouse.Shape,
             .active_screen => TerminalScreen,
@@ -2095,6 +2099,11 @@ fn getTyped(
             t.modes.get(.mouse_event_button) or
             t.modes.get(.mouse_event_any),
         .mouse_shape => out.* = t.mouse_shape,
+        .mouse_shift_capture => out.* = switch (t.flags.mouse_shift_capture) {
+            .null => return .no_value,
+            .false => false,
+            .true => true,
+        },
         .title => {
             const title = t.getTitle() orelse "";
             out.* = .{ .ptr = title.ptr, .len = title.len };
@@ -2162,6 +2171,7 @@ fn getTyped(
             out.value = t.modes.get(mode);
         },
         .cursor_at_prompt => out.* = t.cursorIsAtPrompt(),
+        .modify_other_keys_state_2 => out.* = t.flags.modify_other_keys_2,
         .memory_usage => {
             if (!lib.sizedCheck(.output, out)) return .invalid_value;
             lib.sizedWrite(out, .init(t));
@@ -4380,6 +4390,56 @@ test "get kitty_keyboard_flags" {
     try testing.expectEqual(3, flags);
 }
 
+test "get modify_other_keys_state_2" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        80,
+        24,
+    ));
+    defer free(t);
+
+    var on: bool = undefined;
+    try testing.expectEqual(Result.success, get(t, .modify_other_keys_state_2, @ptrCast(&on)));
+    try testing.expect(!on);
+
+    const on_seq = "\x1b[>4;2m";
+
+    // Each sequence turns the state on, then off.
+    const offs = [_][]const u8{
+        "\x1b[>4;1m", // modifyOtherKeys 1
+        "\x1b[>4;0m",
+        "\x1b[>4m",
+        "\x1b[>m",
+        "\x1b[>1m", // modifyCursorKeys, which also turns it off
+        "\x1b[>4n", // reset key modifier options
+        "\x1b[!p", // DECSTR
+        "\x1bc", // RIS
+    };
+    for (offs) |off| {
+        vt_write(t, on_seq, on_seq.len);
+        try testing.expectEqual(Result.success, get(t, .modify_other_keys_state_2, @ptrCast(&on)));
+        try testing.expect(on);
+
+        vt_write(t, off.ptr, off.len);
+        try testing.expectEqual(Result.success, get(t, .modify_other_keys_state_2, @ptrCast(&on)));
+        try testing.expect(!on);
+    }
+
+    // Sequences the parser refuses leave the state alone.
+    vt_write(t, on_seq, on_seq.len);
+    for ([_][]const u8{ "\x1b[>3m", "\x1b[>4;2;1m" }) |ignored| {
+        vt_write(t, ignored.ptr, ignored.len);
+    }
+    try testing.expectEqual(Result.success, get(t, .modify_other_keys_state_2, @ptrCast(&on)));
+    try testing.expect(on);
+
+    reset(t);
+    try testing.expectEqual(Result.success, get(t, .modify_other_keys_state_2, @ptrCast(&on)));
+    try testing.expect(!on);
+}
+
 test "get mouse_tracking" {
     var t: Terminal = null;
     try testing.expectEqual(Result.success, new(
@@ -5830,10 +5890,15 @@ test "set resize_window callback" {
     try testing.expectEqual(@as(u16, 30), S.last.rows);
     try testing.expectEqual(@as(u16, 100), S.last.columns);
 
+    const deccolm = "\x1B[?40h\x1B[?3h";
+    vt_write(t, deccolm, deccolm.len);
+    try testing.expectEqual(@as(usize, 2), S.count);
+    try testing.expectEqual(ResizeWindowGrid{ .rows = 0, .columns = 132 }, S.last);
+
     // Removing the callback takes effect immediately.
     try testing.expectEqual(Result.success, set(t, .resize_window, null));
     vt_write(t, seq, seq.len);
-    try testing.expectEqual(@as(usize, 1), S.count);
+    try testing.expectEqual(@as(usize, 2), S.count);
 }
 
 test "set progress_report callback" {
@@ -8178,4 +8243,19 @@ test "get mouse_shape" {
     vt_write(t, "\x07", 1);
     try testing.expectEqual(Result.success, get(t, .mouse_shape, @ptrCast(&shape)));
     try testing.expectEqual(mouse.Shape.wait, shape);
+}
+
+test "get mouse_shift_capture" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(&lib.alloc.test_allocator, &t, 80, 24));
+    defer free(t);
+
+    var capture: bool = undefined;
+    try testing.expectEqual(Result.no_value, get(t, .mouse_shift_capture, @ptrCast(&capture)));
+
+    inline for (.{ .{ "\x1b[>1s", true }, .{ "\x1b[>0s", false } }) |case| {
+        vt_write(t, case[0], case[0].len);
+        try testing.expectEqual(Result.success, get(t, .mouse_shift_capture, @ptrCast(&capture)));
+        try testing.expectEqual(case[1], capture);
+    }
 }

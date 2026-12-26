@@ -4,7 +4,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
-const compat_thread = @import("../lib/compat/thread.zig");
 
 /// Returns a blocking queue implementation for type T.
 ///
@@ -126,8 +125,7 @@ pub fn BlockingQueue(
                     .ns => |ns| {
                         self.not_full_waiters += 1;
                         defer self.not_full_waiters -= 1;
-                        compat_thread.waitTimeout(
-                            &self.cond_not_full,
+                        self.cond_not_full.waitTimeout(
                             io,
                             &self.mutex,
                             .{
@@ -136,12 +134,19 @@ pub fn BlockingQueue(
                                     .clock = .awake,
                                 },
                             },
-                        ) catch return 0;
+                        ) catch |err| switch (err) {
+                            // The consumer may have made room just as the
+                            // deadline passed, so check below rather than
+                            // failing the push.
+                            error.Timeout => {},
+                            error.Canceled => return 0,
+                        };
                     },
                 }
 
-                // A timed wait can wake with the queue still full, the
-                // same way a forever wait can, and it doesn't retry.
+                // A timed wait can wake or time out with the queue still
+                // full, the same way a forever wait can, and it doesn't
+                // retry.
                 if (self.full()) return 0;
             }
 

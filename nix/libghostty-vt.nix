@@ -19,7 +19,7 @@
 }:
 stdenv.mkDerivation (finalAttrs: {
   pname = "libghostty-vt";
-  version = "1.0.3-dev+${revision}-nix";
+  version = "1.1.1-dev+${revision}-nix";
 
   # We limit source like this to try and reduce the amount of rebuilds as possible
   # thus we only provide the source that is needed for the build.
@@ -31,7 +31,6 @@ stdenv.mkDerivation (finalAttrs: {
         ../nix/libghostty-vt.nix
         ../pkg
         ../src
-        ../vendor
         ../build.zig
         ../build.zig.zon
         ../deps/packages.nix

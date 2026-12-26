@@ -9,9 +9,9 @@ class TitlebarTabsTahoeTerminalWindow: TransparentTitlebarTerminalWindow, NSTool
     /// The view model for SwiftUI views
     private var viewModel = ViewModel()
 
-    /// Titlebar tabs can't support the update accessory because of the way we layout
+    /// Titlebar tabs can't support the pill accessory because of the way we layout
     /// the native tabs back into the menu bar.
-    override var supportsUpdateAccessory: Bool { false }
+    override var supportsPillAccessory: Bool { false }
 
     deinit {
         tabBarObserver = nil
@@ -329,6 +329,10 @@ extension TitlebarTabsTahoeTerminalWindow {
                 .truncationMode(.tail)
                 .frame(maxWidth: .greatestFiniteMagnitude, alignment: .center)
                 .opacity(viewModel.hasTabBar ? 0 : 1) // hide when in fullscreen mode, where title bar will appear in the leading area under window buttons
+                // NSHostingView derives window-drag blocking regions from SwiftUI
+                // hit testing rather than NSView.hitTest(_:), so disable it here to
+                // keep the titlebar draggable over the label.
+                .allowsHitTesting(false)
         }
     }
 }

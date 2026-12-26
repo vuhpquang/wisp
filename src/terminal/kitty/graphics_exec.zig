@@ -179,7 +179,7 @@ fn query(
     // changing image storage.
     // https://sw.kovidgoyal.net/kitty/graphics-protocol/#querying-support-and-available-transmission-mediums
     const storage = &terminal.screens.active.kitty_images;
-    var loading = LoadingImage.init(io, alloc, cmd, storage.image_limits) catch |err| {
+    var loading = LoadingImage.init(io, alloc, cmd, storage.image_limits, storage.total_limit) catch |err| {
         encodeError(&result, err);
         return result;
     };
@@ -252,7 +252,11 @@ fn transmit(
 
     // If the loaded image was assigned its ID automatically, not based
     // on a number or explicitly specified ID, then we don't respond.
-    if (load.image.metadata.implicit_id) return .{};
+    // If it also wasn't placed then nothing can ever show it, so drop it.
+    if (load.image.metadata.implicit_id) {
+        storage.deleteIfUnusedAnonymous(alloc, load.image.id);
+        return .{};
+    }
 
     // After the image is added, set the ID in case it changed.
     // The resulting image number and placement ID never change.
@@ -289,8 +293,11 @@ fn display(
         return result;
     }
 
-    // Verify the requested image exists if we have an ID
+    // Anything pruned from history must be reported as missing.
     const storage = &terminal.screens.active.kitty_images;
+    storage.reapGarbagePlacements(io, terminal.screens.active);
+
+    // Verify the requested image exists if we have an ID
     const img_: ?Image = if (d.image_id != 0)
         storage.imageById(d.image_id)
     else
@@ -335,8 +342,6 @@ fn display(
         } else null;
 
         const parent = storage.resolveParent(
-            io,
-            terminal.screens.active,
             child,
             d.parent_id,
             d.parent_placement_id,
@@ -476,6 +481,10 @@ fn transmitAnimationFrame(
         // Not the first frame, so continue loading similar to transmit
         // but this is for a subsequent frame.
         var result = loading.response;
+        checkLoadLimit(io, alloc, terminal, cmd.data) catch |err| {
+            encodeError(&result, err);
+            return result;
+        };
         loading.addData(alloc, cmd.data) catch |err| {
             encodeError(&result, err);
             return result;
@@ -530,6 +539,7 @@ fn transmitAnimationFrame(
         alloc,
         cmd,
         storage.image_limits,
+        storage.total_limit,
     ) catch |err| {
         encodeError(&result, err);
         return result;
@@ -1060,6 +1070,21 @@ fn abandonLoad(
     if (replaced) |id| deleteReplacedImage(io, alloc, terminal, id);
 }
 
+/// Abandon the load in progress if adding `data` would take it past the
+/// storage limit. LoadingImage.init checks the first chunk.
+fn checkLoadLimit(
+    io: std.Io,
+    alloc: Allocator,
+    terminal: *Terminal,
+    data: []const u8,
+) error{OutOfMemory}!void {
+    const storage = &terminal.screens.active.kitty_images;
+    const loading = storage.loading orelse return;
+    if (loading.data.items.len + data.len <= storage.total_limit) return;
+    abandonLoad(io, alloc, terminal);
+    return error.OutOfMemory;
+}
+
 /// Load the image that `cmd` transmits and add it to storage. A chunked
 /// transmission (m=1) is only added to storage on its final chunk
 /// (m=0). Until then, the result has `more` set.
@@ -1094,6 +1119,8 @@ fn loadAndAddImage(
     const t = cmd.transmission().?;
     const storage = &terminal.screens.active.kitty_images;
 
+    try checkLoadLimit(io, alloc, terminal, cmd.data);
+
     // Determine our image. This also handles chunking and early exit.
     var loading: LoadingImage = if (storage.loading) |loading| loading: {
         // If this chunk is rejected, the image being replaced is deleted.
@@ -1127,7 +1154,7 @@ fn loadAndAddImage(
             deleteReplacedImage(io, alloc, terminal, t.image_id);
         };
 
-        break :loading try .init(io, alloc, cmd, storage.image_limits);
+        break :loading try .init(io, alloc, cmd, storage.image_limits, storage.total_limit);
     };
 
     // We only want to deinit on error. If we're chunking, then we don't
@@ -1172,6 +1199,7 @@ fn loadAndAddImage(
     var img = try loading.complete(alloc);
     errdefer img.deinit(alloc);
     if (replaced) |id| deleteReplacedImage(io, alloc, terminal, id);
+    storage.reapGarbagePlacements(io, terminal.screens.active);
     try storage.addImage(io, alloc, terminal.screens.active, img);
 
     // Get our display settings
@@ -1589,6 +1617,217 @@ test "kittygfx delete aborts chunked image load" {
         try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
     }
     try testing.expectEqual(@as(usize, 6), storage.imageById(1).?.data.len());
+}
+
+test "kittygfx chunked load past the storage limit is abandoned" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 8);
+    const storage = &t.screens.active.kitty_images;
+
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=3,i=1,m=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd) == null);
+    }
+    {
+        const cmd = try command.Parser.parseString(alloc, "m=1;AAAA");
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd) == null);
+    }
+    try testing.expectEqual(@as(usize, 6), storage.loading.?.data.items.len);
+
+    // The third chunk would make 9 bytes, past the 8 byte limit.
+    {
+        const cmd = try command.Parser.parseString(alloc, "m=1;AAAA");
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expect(!resp.ok());
+    }
+    try testing.expect(storage.loading == null);
+    try testing.expect(storage.imageById(1) == null);
+}
+
+test "kittygfx chunked animation frame past the storage limit is abandoned" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 8);
+    const storage = &t.screens.active.kitty_images;
+
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=1,i=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=f,f=24,s=1,v=1,i=1,m=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd) == null);
+    }
+    try testing.expect(storage.loading != null);
+    {
+        const cmd = try command.Parser.parseString(alloc, "m=1;AAAAAAAAAAAA");
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expect(!resp.ok());
+    }
+    try testing.expect(storage.loading == null);
+    try testing.expect(storage.imageById(1) != null);
+}
+
+test "kittygfx first chunk past the storage limit is rejected" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 8);
+    const storage = &t.screens.active.kitty_images;
+
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=3,i=1,m=1;AAAAAAAAAAAA",
+        );
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expect(!resp.ok());
+        try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+    }
+    try testing.expect(storage.loading == null);
+    try testing.expect(storage.imageById(1) == null);
+}
+
+test "kittygfx first animation frame chunk past the storage limit is rejected" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 8);
+    const storage = &t.screens.active.kitty_images;
+
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=1,i=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=f,f=24,s=1,v=1,i=1,m=1;AAAAAAAAAAAA",
+        );
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expect(!resp.ok());
+        try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+    }
+    try testing.expect(storage.loading == null);
+    try testing.expect(storage.imageById(1) != null);
+}
+
+test "kittygfx replacing chunked load past the storage limit is abandoned" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 8);
+    const storage = &t.screens.active.kitty_images;
+
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=1,i=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=3,i=1,m=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd) == null);
+    }
+    try testing.expect(storage.imageById(1) != null);
+    {
+        const cmd = try command.Parser.parseString(alloc, "m=1;AAAAAAAA");
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expect(!resp.ok());
+        try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+    }
+    try testing.expect(storage.loading == null);
+    try testing.expect(storage.imageById(1) == null);
+}
+
+test "kittygfx storage limit raised during a chunked load" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    const first = try command.Parser.parseString(alloc, "a=t,f=24,s=1,v=2,i=1,m=1;AAAA");
+    defer first.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 3);
+    try testing.expect(execute(io, alloc, &t, &first) == null);
+
+    const last = try command.Parser.parseString(alloc, "m=0;AAAA");
+    defer last.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 6);
+    try testing.expect(execute(io, alloc, &t, &last).?.ok());
+}
+
+test "kittygfx storage limit applies to encoded data on transmit and query" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    // One RGB pixel takes more space compressed than decoded.
+    for ([_][]const u8{
+        "a=t,f=24,s=1,v=1,i=1,o=z;eJxjZ2cHAAAtABY=",
+        "a=q,f=24,s=1,v=1,i=1,o=z;eJxjZ2cHAAAtABY=",
+    }) |input| {
+        const cmd = try command.Parser.parseString(alloc, input);
+        defer cmd.deinit(alloc);
+
+        t.setKittyGraphicsSizeLimit(alloc, cmd.data.len - 1);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+
+        t.setKittyGraphicsSizeLimit(alloc, cmd.data.len);
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
 }
 
 test "kittygfx non-direct transmission abandons chunked image load" {
@@ -2392,19 +2631,19 @@ test "kittygfx implicit id assignment does not replace client image" {
         try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
     }
 
-    // Transmit without an ID or number: no response, and the counter
+    // Transmit and place without an ID or number: no response, and the counter
     // skips over the in-use ID instead of replacing that image.
     {
         const cmd = try command.Parser.parseString(
             alloc,
-            "a=t,f=24,s=1,v=1;AAD/",
+            "a=T,f=24,s=1,v=1,C=1;AAD/",
         );
         defer cmd.deinit(alloc);
         try testing.expect(execute(io, alloc, &t, &cmd) == null);
     }
 
     try testing.expectEqual(@as(usize, 2), storage.images.count());
-    try testing.expectEqual(@as(usize, 1), storage.placements.count());
+    try testing.expectEqual(@as(usize, 2), storage.placements.count());
     try testing.expectEqualSlices(
         u8,
         &.{ 255, 0, 0 },
@@ -2413,6 +2652,66 @@ test "kittygfx implicit id assignment does not replace client image" {
     const implicit = storage.imageById(2147483648).?;
     try testing.expect(implicit.metadata.implicit_id);
     try testing.expectEqualSlices(u8, &.{ 0, 0, 255 }, implicit.data.bytes().?);
+}
+
+test "kittygfx anonymous image is freed with its last placement" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // Each command leaves the anonymous image without a placement.
+    for ([_][]const u8{
+        "a=d,d=a",
+        "a=d,d=c",
+        "a=d,d=p,x=1,y=1",
+        "a=d,d=q,x=1,y=1,z=0",
+        "a=d,d=x,x=1",
+        "a=d,d=y,y=1",
+        "a=d,d=z,z=0",
+    }) |delete_cmd| {
+        var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+        defer t.deinit(alloc);
+        t.width_px = 50;
+        t.height_px = 50;
+        const storage = &t.screens.active.kitty_images;
+
+        // Image 1 has an ID, so it must survive without a placement.
+        for ([_][]const u8{
+            "a=T,f=24,s=1,v=1,i=1,C=1;/wAA",
+            "a=T,f=24,s=1,v=1,C=1;AAD/",
+            delete_cmd,
+        }) |str| {
+            const cmd = try command.Parser.parseString(alloc, str);
+            defer cmd.deinit(alloc);
+            _ = execute(io, alloc, &t, &cmd);
+        }
+
+        try testing.expectEqual(@as(usize, 0), storage.placements.count());
+        try testing.expectEqual(@as(usize, 1), storage.images.count());
+        try testing.expect(storage.imageById(1) != null);
+        try testing.expectEqual(@as(usize, 3), storage.total_bytes);
+    }
+}
+
+test "kittygfx anonymous image that is never placed is not stored" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    for ([_][]const u8{
+        "a=t,f=24,s=1,v=1;/wAA",
+        "a=T,f=24,s=1,v=1,P=9,Q=1;/wAA", // missing parent
+    }) |str| {
+        const cmd = try command.Parser.parseString(alloc, str);
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd) == null);
+        const storage = &t.screens.active.kitty_images;
+        try testing.expectEqual(@as(usize, 0), storage.images.count());
+        try testing.expectEqual(@as(usize, 0), storage.total_bytes);
+    }
 }
 
 test "kittygfx relative placement with missing parent image" {

@@ -98,6 +98,18 @@ pub const RenderSurface = extern struct {
                 void,
             );
         };
+
+        /// Emitted on the main thread when a new frame is drawn. A redraw
+        /// of the same frame does not emit.
+        pub const present = struct {
+            pub const name = "present";
+            const impl = gobject.ext.defineSignal(
+                name,
+                Self,
+                &.{},
+                void,
+            );
+        };
     };
 
     //---------------------------------------------------------------
@@ -188,6 +200,8 @@ pub const RenderSurface = extern struct {
 
                     else => log.warn("error building texture from frame err={}", .{err}),
                 };
+
+                signals.present.impl.emit(self, null, .{}, null);
             }
         }
 
@@ -206,16 +220,8 @@ pub const RenderSurface = extern struct {
         const css_w: f32 = @as(f32, @floatFromInt(texture.getWidth())) / scale;
         const css_h: f32 = @as(f32, @floatFromInt(texture.getHeight())) / scale;
 
-        // GTK, Metal, Vulkan, etc. all have their origin points in the
-        // top left, but not OpenGL!
-        const flip = !rendererpkg.Renderer.custom_shader_y_is_down;
-        if (flip) snap.save();
-        defer if (flip) snap.restore();
-        if (flip) {
-            snap.translate(&.{ .f_x = 0, .f_y = css_h });
-            snap.scale(1, -1);
-        }
-
+        // Frames arrive top row first on every backend; OpenGL flips its
+        // bottom-up framebuffer during export (see opengl/Target.zig).
         snap.appendTexture(texture, &.{
             .f_origin = .{ .f_x = @floatCast(origin.x), .f_y = @floatCast(origin.y) },
             .f_size = .{ .f_width = css_w, .f_height = css_h },
@@ -361,6 +367,10 @@ pub const RenderSurface = extern struct {
     /// Build a `GdkDmabufTexture` from the present and set it as our
     /// current texture, unrefing any previous texture.
     fn rebuildDmabufTexture(self: *Self, frame: Dmabuf) !void {
+        // We own the DMABUF FDs until GTK takes them with the texture
+        // below, so close them on any failure before that.
+        errdefer frame.deinit();
+
         const priv = self.private();
         const widget = self.as(gtk.Widget);
         const display = widget.getDisplay();
@@ -391,11 +401,10 @@ pub const RenderSurface = extern struct {
 
         const planes = try alloc.create(Planes);
         errdefer alloc.destroy(planes);
-
         planes.* = frame.planes;
-        errdefer planes.deinit();
 
         var err_: ?*glib.Error = null;
+        defer if (err_) |err| err.free();
         const texture = builder.build(
             dmabufDestroy,
             planes,
@@ -405,6 +414,10 @@ pub const RenderSurface = extern struct {
                 log.warn("failed to build dmabuf err={s}", .{err.f_message orelse "(unknown)"});
             return error.DmabufBuildFailed;
         };
+
+        // The texture owns the planes now and frees them through
+        // `dmabufDestroy`, so an error from here on would free them twice.
+        errdefer comptime unreachable;
 
         // Swap out the old texture.
         if (priv.texture) |old| old.as(gobject.Object).unref();
@@ -457,7 +470,10 @@ pub const RenderSurface = extern struct {
             &memoryDestroy,
             holder,
         );
-        errdefer bytes.unref();
+
+        // The bytes own the holder now and free it through
+        // `memoryDestroy`, so an error from here on would free it twice.
+        errdefer comptime unreachable;
 
         const texture = gdk.MemoryTexture.new(
             @intCast(frame.width),
@@ -499,6 +515,7 @@ pub const RenderSurface = extern struct {
 
             // Signals
             signals.resize.impl.register(.{});
+            signals.present.impl.register(.{});
         }
 
         pub const as = C.Class.as;

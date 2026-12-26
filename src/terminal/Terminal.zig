@@ -2798,6 +2798,14 @@ pub fn semanticPrompt(
 
             const screen: *Screen = self.screens.active;
 
+            // A new prompt starts its own line, so it ends any wrap onto
+            // this row. P doesn't: shells send it at column 0 to repaint
+            // a row of their own wrapped prompt.
+            if (screen.cursor.x == 0 and screen.cursor.page_row.wrap_continuation) {
+                rowClearWrapContinuation(screen.cursor.page_pin.*);
+                if (screen.cursor.page_pin.up(1)) |up| rowClearWrap(up);
+            }
+
             // "Subsequent text (until a OSC "133;B" or OSC "133;I" command)
             // is a prompt string (as if followed by OSC 133;P;k=i\007)."
             screen.cursorSetSemanticContent(.{
@@ -3151,6 +3159,10 @@ fn indexScrollWithImages(
     self: *Terminal,
     comptime op: kitty.graphics.ImageStorage.ScrollOp,
 ) !void {
+    // Must be deferred first so that it runs after the scroll state ends.
+    const first_page = self.screens.active.pages.pages.first;
+    defer self.kittyScrollReap(first_page);
+
     var kitty_scroll = self.kittyScrollMarginsBegin(-1, op);
     defer if (kitty_scroll) |*state| state.end();
     switch (op) {
@@ -3171,6 +3183,15 @@ else
         }
     };
 
+/// Reap kitty image placements if a scroll pruned history. `first_page` is
+/// the first page from before the scroll. Pruning always removes it.
+fn kittyScrollReap(self: *Terminal, first_page: ?*PageList.List.Node) void {
+    @branchHint(.cold);
+    const screen: *Screen = self.screens.active;
+    if (screen.pages.pages.first == first_page) return;
+    screen.kitty_images.reapGarbagePlacements(self.io(), screen);
+}
+
 /// Begin adjusting kitty image placements for a scroll of the
 /// scrolling region by delta rows (negative moves content up). If
 /// adjustment is needed this returns state whose end() must be called
@@ -3178,7 +3199,8 @@ else
 /// ImageStorage.scrollMarginsBegin for why this is two phases). This
 /// returns null when the scrolling region is the full screen, because
 /// placements then follow their anchored rows via pin tracking which
-/// matches kitty's marginless behavior.
+/// matches kitty's marginless behavior. The exception is scrolling up
+/// without scrollback, where the anchored rows are lost.
 ///
 /// Callers must comptime-gate on build_options.kitty_graphics and
 /// check that placements exist before calling, which keeps the cost
@@ -3190,14 +3212,18 @@ fn kittyScrollMarginsBegin(
 ) ?kitty.graphics.ImageStorage.ScrollMargins {
     @branchHint(.cold);
 
+    const screen: *Screen = self.screens.active;
+
     // Full-screen scrolls need no adjustment: placements follow their
     // anchored rows (possibly into the scrollback) via pin tracking.
+    // Without scrollback there's nowhere to follow the top rows to when
+    // they scroll off, so those placements must be clipped or deleted.
     if (self.scrolling_region.top == 0 and
         self.scrolling_region.bottom == self.rows - 1 and
         self.scrolling_region.left == 0 and
-        self.scrolling_region.right == self.cols - 1) return null;
+        self.scrolling_region.right == self.cols - 1 and
+        (delta > 0 or !screen.no_scrollback)) return null;
 
-    const screen: *Screen = self.screens.active;
     return screen.kitty_images.scrollMarginsBegin(
         self.io(),
         self,
@@ -3415,6 +3441,16 @@ pub fn scrollUp(self: *Terminal, count: usize) !void {
     // adjusting around the scroll. Note this wraps scrollUp and NOT
     // deleteLines: kitty scrolls images for SU/IND but leaves them
     // alone for IL/DL.
+    //
+    // The reap must be deferred first so that it runs after the scroll
+    // state ends.
+    const first_page = self.screens.active.pages.pages.first;
+    defer if (comptime build_options.kitty_graphics) {
+        if (self.screens.active.kitty_images.placements.count() != 0) {
+            @branchHint(.unlikely);
+            self.kittyScrollReap(first_page);
+        }
+    };
     var kitty_scroll: ?KittyScrollMargins = null;
     defer if (kitty_scroll) |*state| state.end();
     if (comptime build_options.kitty_graphics) {
@@ -3820,11 +3856,11 @@ pub fn insertLines(self: *Terminal, count: usize) void {
             // If our page doesn't match, then we need to do a copy from
             // one page to another. This is the slow path.
             if (src_p.node != dst_p.node) {
-                // The copy may replace the destination node in order
-                // to increase its capacity. Our pins are tracked so
-                // they update automatically; we can discard the
-                // replacement because the remainder of this iteration
-                // only accesses rows through the pins.
+                // The copy may replace or split the destination node
+                // to make room. Our pins are tracked, so they update
+                // automatically. We can discard the result because
+                // the remainder of this iteration only accesses rows
+                // through the pins.
                 _ = self.screens.active.clonePartialRowGrowCapacity(
                     dst_p.node,
                     dst_p.y,
@@ -4000,11 +4036,11 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
             // If our page doesn't match, then we need to do a copy from
             // one page to another. This is the slow path.
             if (src_p.node != dst_p.node) {
-                // The copy may replace the destination node in order
-                // to increase its capacity. Our pins are tracked so
-                // they update automatically; we can discard the
-                // replacement because the remainder of this iteration
-                // only accesses rows through the pins.
+                // The copy may replace or split the destination node
+                // to make room. Our pins are tracked, so they update
+                // automatically. We can discard the result because
+                // the remainder of this iteration only accesses rows
+                // through the pins.
                 _ = self.screens.active.clonePartialRowGrowCapacity(
                     dst_p.node,
                     dst_p.y,
@@ -4494,6 +4530,14 @@ pub fn eraseLine(
 /// received OSC 133 prompt or input marks has no prompt rows, so the
 /// erase is a plain clear. See #905.
 ///
+/// The erase is also a plain clear while a command is running, that is,
+/// after OSC 133;C marks the start of its output. Then the erase comes
+/// from the command, not from Ctrl+L at a prompt. For example, macOS
+/// `clear` sends `CSI 3 J CSI H CSI 2 J`: it erases the scrollback and
+/// then the screen. The prompt it was typed at is the last non-blank
+/// row, so without this check the screen would be scrolled into the
+/// scrollback that was just erased.
+///
 /// For example, with a shell that marks its prompts:
 ///
 /// ```
@@ -4535,8 +4579,9 @@ pub fn eraseDisplay(
         },
 
         .complete => {
-            // Scroll first if the last non-blank row is a prompt. See
-            // "Clearing at a prompt" in the doc comment.
+            // Scroll first if the last non-blank row is a prompt and no
+            // command is running. See "Clearing at a prompt" in the doc
+            // comment.
             //
             // The `seen` check matters for speed. Without it, every erase
             // walks up from the bottom row and reads each cell of each
@@ -4544,7 +4589,8 @@ pub fn eraseDisplay(
             // the screen often would pay that cost on every frame, even
             // though no row can be a prompt.
             if (self.screens.active_key == .primary and
-                self.screens.active.semantic_prompt.seen)
+                self.screens.active.semantic_prompt.seen and
+                self.screens.active.cursor.semantic_content != .output)
             at_prompt: {
                 // Go from the bottom of the active up and see if we're
                 // at a prompt.
@@ -4640,7 +4686,13 @@ pub fn eraseDisplay(
             assert(!self.screens.active.cursor.pending_wrap);
         },
 
-        .scrollback => self.screens.active.eraseHistory(null),
+        .scrollback => {
+            const screen = self.screens.active;
+            screen.eraseHistory(null);
+            if (comptime build_options.kitty_graphics) {
+                screen.kitty_images.deleteUnplacedImages(self.io(), screen.alloc);
+            }
+        },
     }
 }
 
@@ -4885,43 +4937,56 @@ pub fn printAttributes(self: *Terminal, buf: []u8) ![]const u8 {
     return writer.buffered();
 }
 
+/// Writes the XTMODKEYS report for modifyOtherKeys into buf and returns the
+/// written slice. This is the payload for XTQMODKEYS (both the `CSI ? 4 m`
+/// and `DCS $ q > 4 m ST` query forms) and is formatted as an XTMODKEYS
+/// control: `> 4 ; Pv m`. Ghostty's default encoder already emits the
+/// numeric form for ambiguous keys (mode 1), so the floor is 1; mode 2
+/// reports 2.
+pub fn modifyOtherKeysReport(self: *Terminal, buf: []u8) ![]const u8 {
+    const pv: u8 = if (self.flags.modify_other_keys_2) 2 else 1;
+    return try std.fmt.bufPrint(buf, ">4;{d}m", .{pv});
+}
+
 /// The modes for DECCOLM.
 pub const DeccolmMode = enum(u1) {
     @"80_cols" = 0,
     @"132_cols" = 1,
 };
 
-/// DECCOLM changes the terminal width between 80 and 132 columns. This
-/// function call will do NOTHING unless `setDeccolmSupported` has been
-/// called with "true".
-///
-/// This breaks the expectation around modern terminals that they resize
-/// with the window. This will fix the grid at either 80 or 132 columns.
-/// The rows will continue to be variable.
-pub fn deccolm(self: *Terminal, alloc: Allocator, mode: DeccolmMode) !void {
+/// DECCOLM requests a window width of 80 or 132 columns when DEC mode
+/// 40 is enabled. The screen is cleared, margins reset and cursor homed
+/// even if the caller ignores the resize request.
+pub fn deccolm(self: *Terminal, mode: DeccolmMode) ?Stream.Action.ResizeWindow {
     // If DEC mode 40 isn't enabled, then this is ignored. We also make
     // sure that we don't have deccolm set because we want to fully ignore
     // set mode.
     if (!self.modes.get(.enable_mode_3)) {
         self.modes.set(.@"132_column", false);
-        return;
+        return null;
     }
 
     // Enable it
     self.modes.set(.@"132_column", mode == .@"132_cols");
 
-    // Resize to the requested size
-    try self.resize(alloc, .{
-        .cols = switch (mode) {
+    self.scrolling_region = .{
+        .top = 0,
+        .bottom = self.rows - 1,
+        .left = 0,
+        .right = self.cols - 1,
+    };
+
+    // Erase our display and move our cursor.
+    self.eraseScreen();
+    self.setCursorPos(1, 1);
+
+    return .{
+        .rows = 0,
+        .columns = switch (mode) {
             .@"132_cols" => 132,
             .@"80_cols" => 80,
         },
-        .rows = self.rows,
-    });
-
-    // Erase our display and move our cursor.
-    self.eraseDisplay(.complete, false);
-    self.setCursorPos(1, 1);
+    };
 }
 
 /// A terminal resize expressed in cells with optional per-cell pixel
@@ -5836,7 +5901,7 @@ pub fn switchScreenMode(
         // If we're disabling 1047 and we're on alt screen then
         // we clear the screen.
         .@"1047" => if (!enabled and self.screens.active_key == .alternate) {
-            self.eraseDisplay(.complete, false);
+            self.eraseScreen();
         },
 
         // 1049 unconditionally saves the cursor on enabling, even
@@ -5868,11 +5933,13 @@ pub fn switchScreenMode(
         // we disable it.
         .@"1049" => if (enabled) {
             assert(self.screens.active_key == .alternate);
-            self.eraseDisplay(.complete, false);
 
             // When we enter alt screen with 1049, we always copy the
             // cursor from the primary screen (if we weren't already
-            // on it).
+            // on it). This must happen before the erase below: the
+            // erase fills cells with the cursor's bg, and the alt
+            // screen's own cursor may still hold the pen left by the
+            // previous alt screen app.
             if (old_) |old| {
                 self.screens.active.cursorCopy(old.cursor, .{
                     .hyperlink = false,
@@ -5883,11 +5950,27 @@ pub fn switchScreenMode(
                     );
                 };
             }
+
+            self.eraseScreen();
         } else {
             assert(self.screens.active_key == .primary);
             self.restoreCursor();
         },
     }
+}
+
+/// Erase the whole active screen for a mode 1047 or 1049 switch or DECCOLM.
+///
+/// Unlike ED 2 this also erases protected cells, so nothing an earlier
+/// program protected can show up in the next one. xterm does the same.
+fn eraseScreen(self: *Terminal) void {
+    const screen: *Screen = self.screens.active;
+    screen.clearRows(.{ .active = .{} }, null, false);
+    screen.cursor.pending_wrap = false;
+    if (comptime build_options.kitty_graphics) {
+        screen.kitty_images.clearScreen(self.io(), screen.alloc, self);
+    }
+    self.flags.dirty.clear = true;
 }
 
 /// Modal screen changes. These map to the literal terminal
@@ -17168,6 +17251,27 @@ test "Terminal: printAttributes" {
     }
 }
 
+test "Terminal: modifyOtherKeysReport" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    var storage: [16]u8 = undefined;
+
+    // Default (mode 1): Ghostty always encodes ambiguous keys in the
+    // numeric form, so the floor is 1.
+    try testing.expectEqualStrings(">4;1m", try t.modifyOtherKeysReport(&storage));
+
+    // Mode 2.
+    t.flags.modify_other_keys_2 = true;
+    try testing.expectEqualStrings(">4;2m", try t.modifyOtherKeysReport(&storage));
+
+    // Back to mode 1.
+    t.flags.modify_other_keys_2 = false;
+    try testing.expectEqualStrings(">4;1m", try t.modifyOtherKeysReport(&storage));
+}
+
 test "Terminal: eraseDisplay complete then wide char at right edge" {
     const alloc = testing.allocator;
     const io_impl = testing.io;
@@ -18883,11 +18987,28 @@ test "Terminal: resize prompt redraw clears prompts that reflow splits or joins"
         "\x1b]133;A;redraw=last;cl=line\x07" ++ "first" ++ "\r\n" ++
         "\x1b]133;P;k=s\x07" ++ "abcdefghij";
 
-    // The same, but the input wrapped, so the cursor's row continues a
-    // row that bash won't redraw.
+    // The same, but the input wrapped. Readline redraws the line the
+    // cursor is on from that line's first row.
     const bash_wrapped = "out\r\n" ++
         "\x1b]133;A;redraw=last;cl=line\x07" ++ "first" ++ "\r\n" ++
         "\x1b]133;P;k=s\x07" ++ "abcdefghijklmno";
+
+    // Output that wrapped and ended in a carriage return, so the prompt
+    // starts on a row that continues the output's row.
+    const bash_after_cr = "0123456789abcdef\r\x1b[K" ++
+        "\x1b]133;A;redraw=last;cl=line\x07" ++ "$ ls";
+
+    // The prompt is printed over an old line that had wrapped, so its row
+    // still says that it continues onto the output below.
+    const bash_over_output = "0123456789abcdef\x1b[H" ++
+        "\x1b]133;A;redraw=last;cl=line\x07" ++ "$ ls";
+
+    // A command that filled its row, sent with the cursor moved back to
+    // its start. Readline wrote " \r" to wrap, so the next prompt starts
+    // on a row marked as continuing the command.
+    const bash_after_full_row = "\x1b]133;A;redraw=last;cl=line\x07" ++ "$ " ++
+        "\x1b]133;B\x07" ++ ": xxxxxxxx \r\x1b[A\x1b[C\x1b[C\r\n\r" ++
+        "\x1b]133;A;redraw=last;cl=line\x07" ++ "$ ";
 
     // After the resize, only the text the shell won't redraw is left. The
     // cleared prompt keeps the rows it had at the old width, because the
@@ -18906,12 +19027,23 @@ test "Terminal: resize prompt redraw clears prompts that reflow splits or joins"
         .{ .input = one_line, .cols = 30, .new_cols = 8, .text = "out", .x = 7, .y = 1 },
         .{ .input = one_line, .cols = 30, .new_cols = 40, .text = "out", .x = 20, .y = 1 },
         .{ .input = bash, .cols = 12, .new_cols = 6, .text = "out\nfirst", .x = 5, .y = 2 },
-        .{ .input = bash_wrapped, .cols = 12, .new_cols = 20, .text = "out\nfirst\nabcdefghijkl", .x = 3, .y = 3 },
+        // One column narrower is enough to split the row above the cursor.
+        .{ .input = bash_wrapped, .cols = 12, .new_cols = 11, .text = "out\nfirst", .x = 3, .y = 3 },
+        .{ .input = bash_wrapped, .cols = 12, .new_cols = 20, .text = "out\nfirst", .x = 3, .y = 3 },
+        .{ .input = bash_wrapped, .cols = 12, .new_cols = 6, .text = "out\nfirst", .x = 3, .y = 3 },
 
-        // The wrapped line above the cursor now takes one more row. Reflow
-        // keeps the same number of rows below the cursor, so the top row
-        // moves into scrollback.
-        .{ .input = bash_wrapped, .cols = 12, .new_cols = 6, .text = "out\nfirst\nabcdef\nghijkl", .x = 3, .y = 3 },
+        // The line takes three rows. If widening joined the two above the
+        // cursor, bash would move up two rows and redraw over "first".
+        .{ .input = bash_wrapped, .cols = 6, .new_cols = 20, .text = "out\nfirst", .x = 3, .y = 4 },
+
+        // The output above the prompt isn't part of the line bash redraws.
+        .{ .input = bash_after_cr, .cols = 12, .new_cols = 20, .text = "0123456789ab", .x = 4, .y = 1 },
+
+        // Nor is the output below it.
+        .{ .input = bash_over_output, .cols = 12, .new_cols = 20, .text = "\ncdef", .x = 4, .y = 0 },
+
+        // Nor is the previous command.
+        .{ .input = bash_after_full_row, .cols = 12, .new_cols = 20, .text = "$ : xxxxxxxx", .x = 2, .y = 1 },
     };
 
     for (cases) |case| {
@@ -18962,6 +19094,72 @@ test "Terminal: resize prompt redraw keeps the previous prompt when reflow joins
         const p = t.screens.active.pages.pin(.{ .screen = .{ .y = @intCast(y) } }).?;
         try testing.expectEqual(mark, p.rowAndCell().row.semantic_prompt);
     }
+}
+
+test "Terminal: resize reflow doesn't join a prompt onto the row above" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .cols = 12, .rows = 5 });
+    defer t.deinit(alloc);
+
+    // Output wraps, then the shell returns to the start of the wrapped
+    // row and clears it before printing its prompt there.
+    {
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice("0123456789abcdef\r\x1b[K" ++
+            "\x1b]133;A;redraw=0\x07" ++ "$ " ++ "\x1b]133;B\x07" ++ "ls");
+    }
+
+    try t.resize(alloc, .{ .cols = 20, .rows = 5 });
+
+    const str = try t.plainString(alloc);
+    defer alloc.free(str);
+    try testing.expectEqualStrings("0123456789ab\n$ ls", str);
+}
+
+test "Terminal: OSC133A at x=0 ends a wide char wrap above it" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .cols = 12, .rows = 5 });
+    defer t.deinit(alloc);
+
+    // The wide char wraps and leaves a spacer head in the last column.
+    {
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice("0123456789a中\r\x1b]133;A\x07");
+    }
+    t.screens.active.cursor.page_pin.node.page().assertIntegrity();
+
+    const pages = &t.screens.active.pages;
+    try testing.expect(!pages.getCell(.{ .active = .{ .x = 0, .y = 0 } }).?.row.wrap);
+    try testing.expect(!pages.getCell(.{ .active = .{ .x = 0, .y = 1 } }).?.row.wrap_continuation);
+    try testing.expectEqual(
+        Cell.Wide.narrow,
+        pages.getCell(.{ .active = .{ .x = 11, .y = 0 } }).?.cell.wide,
+    );
+}
+
+test "Terminal: OSC133P at x=0 keeps a wrapped prompt's wrap" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .cols = 12, .rows = 5 });
+    defer t.deinit(alloc);
+
+    // The shell repaints the prompt's second row, starting with P at x=0.
+    {
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice("\x1b]133;A;redraw=0\x07" ++ "0123456789abcdef" ++
+            "\r\x1b]133;P;k=i\x07" ++ "cdef");
+    }
+
+    try t.resize(alloc, .{ .cols = 20, .rows = 5 });
+
+    const str = try t.plainString(alloc);
+    defer alloc.free(str);
+    try testing.expectEqualStrings("0123456789abcdef", str);
 }
 
 test "Terminal: resize prompt redraw doesn't pile up prompts when zsh redraws" {
@@ -19233,21 +19431,24 @@ test "Terminal: DECCOLM without DEC mode 40" {
     defer t.deinit(alloc);
 
     t.modes.set(.@"132_column", true);
-    try t.deccolm(alloc, .@"132_cols");
+    try testing.expect(t.deccolm(.@"132_cols") == null);
     try testing.expectEqual(@as(usize, 5), t.cols);
     try testing.expectEqual(@as(usize, 5), t.rows);
     try testing.expect(!t.modes.get(.@"132_column"));
 }
 
-test "Terminal: DECCOLM unset" {
+test "Terminal: DECCOLM requests a resize without changing the grid" {
     const alloc = testing.allocator;
     const io_impl = testing.io;
     var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
     defer t.deinit(alloc);
 
     t.modes.set(.enable_mode_3, true);
-    try t.deccolm(alloc, .@"80_cols");
-    try testing.expectEqual(@as(usize, 80), t.cols);
+    try testing.expectEqual(132, t.deccolm(.@"132_cols").?.columns);
+    try testing.expect(t.modes.get(.@"132_column"));
+    try testing.expectEqual(80, t.deccolm(.@"80_cols").?.columns);
+    try testing.expect(!t.modes.get(.@"132_column"));
+    try testing.expectEqual(@as(usize, 5), t.cols);
     try testing.expectEqual(@as(usize, 5), t.rows);
 }
 
@@ -19261,10 +19462,25 @@ test "Terminal: DECCOLM resets pending wrap" {
     try testing.expect(t.screens.active.cursor.pending_wrap);
 
     t.modes.set(.enable_mode_3, true);
-    try t.deccolm(alloc, .@"80_cols");
-    try testing.expectEqual(@as(usize, 80), t.cols);
-    try testing.expectEqual(@as(usize, 5), t.rows);
+    _ = t.deccolm(.@"80_cols");
     try testing.expect(!t.screens.active.cursor.pending_wrap);
+}
+
+test "Terminal: DECCOLM erases protected cells" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    t.setProtectedMode(.iso);
+    for ("ABC") |c| try t.print(c);
+
+    t.modes.set(.enable_mode_3, true);
+    _ = t.deccolm(.@"132_cols");
+
+    const str = try t.plainString(alloc);
+    defer alloc.free(str);
+    try testing.expectEqualStrings("", str);
 }
 
 test "Terminal: DECCOLM preserves SGR bg" {
@@ -19279,7 +19495,7 @@ test "Terminal: DECCOLM preserves SGR bg" {
         .b = 0,
     } });
     t.modes.set(.enable_mode_3, true);
-    try t.deccolm(alloc, .@"80_cols");
+    _ = t.deccolm(.@"80_cols");
 
     {
         const list_cell = t.screens.active.pages.getCell(.{ .active = .{ .x = 0, .y = 0 } }).?;
@@ -19300,16 +19516,20 @@ test "Terminal: DECCOLM resets scroll region" {
 
     t.modes.set(.enable_left_and_right_margin, true);
     t.setTopAndBottomMargin(2, 3);
-    t.setLeftAndRightMargin(3, 5);
+    t.setLeftAndRightMargin(3, 4);
+    t.modes.set(.origin, true);
+    t.setCursorPos(1, 1);
 
     t.modes.set(.enable_mode_3, true);
-    try t.deccolm(alloc, .@"80_cols");
+    _ = t.deccolm(.@"80_cols");
 
     try testing.expect(t.modes.get(.enable_left_and_right_margin));
     try testing.expectEqual(@as(usize, 0), t.scrolling_region.top);
     try testing.expectEqual(@as(usize, 4), t.scrolling_region.bottom);
     try testing.expectEqual(@as(usize, 0), t.scrolling_region.left);
-    try testing.expectEqual(@as(usize, 79), t.scrolling_region.right);
+    try testing.expectEqual(@as(usize, 4), t.scrolling_region.right);
+    try testing.expectEqual(0, t.screens.active.cursor.x);
+    try testing.expectEqual(0, t.screens.active.cursor.y);
 }
 
 test "Terminal: mode 47 alt screen plain" {
@@ -19548,6 +19768,109 @@ test "Terminal: mode 1049 alt screen plain" {
         defer testing.allocator.free(str);
         try testing.expectEqualStrings("", str);
     }
+}
+
+test "Terminal: mode 1049 erases alt screen without stale alt pen" {
+    // An app (btop does this) sets a bg on the alt screen and then
+    // leaves with 1049. The next 1049 entry must not erase the alt
+    // screen with that leftover pen.
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.switchScreenMode(.@"1049", true);
+    try t.setAttribute(.{ .direct_color_bg = .{ .r = 0, .g = 0, .b = 0 } });
+    try t.switchScreenMode(.@"1049", false);
+    try testing.expectEqual(.primary, t.screens.active_key);
+
+    try t.switchScreenMode(.@"1049", true);
+    for (0..t.rows) |y| for (0..t.cols) |x| {
+        const list_cell = t.screens.active.pages.getCell(.{ .active = .{
+            .x = @intCast(x),
+            .y = @intCast(y),
+        } }).?;
+        try testing.expect(list_cell.cell.isZero());
+    };
+    try testing.expectEqual(style.default_id, t.screens.active.cursor.style_id);
+}
+
+test "Terminal: mode 1049 erases alt screen with primary bg" {
+    // The erase on 1049 entry uses the primary cursor's pen (xterm
+    // shares SGR state between buffers), never the alt screen's own.
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.switchScreenMode(.@"1049", true);
+    try t.setAttribute(.{ .direct_color_bg = .{ .r = 0xFF, .g = 0, .b = 0 } });
+    try t.switchScreenMode(.@"1049", false);
+
+    try t.setAttribute(.{ .direct_color_bg = .{ .r = 0, .g = 0, .b = 0xFF } });
+    try t.switchScreenMode(.@"1049", true);
+    for (0..t.rows) |y| for (0..t.cols) |x| {
+        const list_cell = t.screens.active.pages.getCell(.{ .active = .{
+            .x = @intCast(x),
+            .y = @intCast(y),
+        } }).?;
+        try testing.expect(list_cell.cell.content_tag == .bg_color_rgb);
+        try testing.expectEqual(Cell.RGB{
+            .r = 0,
+            .g = 0,
+            .b = 0xFF,
+        }, list_cell.cell.content.color_rgb);
+    };
+}
+
+test "Terminal: mode 1049 enter resets pending wrap" {
+    // xterm's 1049 entry ends in ClearScreen, which resets the wrap
+    // flag. Leaving restores it from the saved cursor.
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.printString("ABCDE");
+    try testing.expect(t.screens.active.cursor.pending_wrap);
+    try t.switchScreenMode(.@"1049", true);
+    try testing.expect(!t.screens.active.cursor.pending_wrap);
+    try t.switchScreenMode(.@"1049", false);
+    try testing.expect(t.screens.active.cursor.pending_wrap);
+}
+
+test "Terminal: mode 1047 and 1049 erase protected cells" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    for ([_]SwitchScreenMode{ .@"1047", .@"1049" }) |mode| {
+        var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+        defer t.deinit(alloc);
+
+        try t.switchScreenMode(mode, true);
+        t.setProtectedMode(.iso);
+        try t.printString("ABC");
+        try t.switchScreenMode(mode, false);
+        try t.switchScreenMode(mode, true);
+
+        const str = try t.plainString(testing.allocator);
+        defer testing.allocator.free(str);
+        try testing.expectEqualStrings("", str);
+    }
+}
+
+test "Terminal: mode 1049 erases again when already on the alt screen" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.switchScreenMode(.@"1049", true);
+    try t.printString("ABC");
+    try t.switchScreenMode(.@"1049", true);
+
+    const str = try t.plainString(testing.allocator);
+    defer testing.allocator.free(str);
+    try testing.expectEqualStrings("", str);
 }
 
 // Reproduces a crash found by AFL++ fuzzer (afl-out/stream/default/crashes/
@@ -19911,6 +20234,40 @@ test "Terminal: eraseDisplay complete at prompt not on last row scrolls" {
     try testing.expect(t.screens.active.pages.total_rows > t.screens.active.pages.rows);
 }
 
+test "Terminal: eraseDisplay complete while a command runs does not scroll" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .cols = 10, .rows = 15 });
+    defer t.deinit(alloc);
+
+    // Command output, then `clear` typed at a prompt and run. Everything
+    // below the `clear` line is blank, so the prompt it was typed at is
+    // the last non-blank row.
+    for (0..10) |_| {
+        try t.printString("x");
+        t.carriageReturn();
+        try t.linefeed();
+    }
+    try t.semanticPrompt(.init(.prompt_start));
+    try t.printString("$ ");
+    try t.semanticPrompt(.init(.end_prompt_start_input));
+    try t.printString("clear");
+    t.carriageReturn();
+    try t.linefeed();
+    try t.semanticPrompt(.init(.end_input_start_output));
+
+    // What macOS `clear` sends: erase the scrollback, then the screen.
+    t.eraseDisplay(.scrollback, false);
+    t.setCursorPos(1, 1);
+    t.eraseDisplay(.complete, false);
+
+    // The screen was erased, not scrolled into the scrollback.
+    try testing.expectEqual(t.screens.active.pages.rows, t.screens.active.pages.total_rows);
+    const str = try t.plainString(alloc);
+    defer alloc.free(str);
+    try testing.expectEqualStrings("", str);
+}
+
 test "Terminal: eraseDisplay complete at input-only prompt scrolls" {
     const alloc = testing.allocator;
     const io_impl = testing.io;
@@ -20215,4 +20572,261 @@ test "Terminal: insertLines and deleteLines keep soft wraps across a page bounda
         try testing.expectEqual(wrap, row.wrap);
         try testing.expectEqual(y == 2 or y == 4, row.wrap_continuation);
     }
+}
+
+test "Terminal: row shift into a page with a full hyperlink set" {
+    const alloc = testing.allocator;
+
+    // Each case moves a row of 80 new hyperlinks across a page boundary
+    // into a page whose hyperlink set is full and can't grow.
+    const Case = struct {
+        // The VT sequence that shifts the rows.
+        seq: []const u8,
+
+        // Which page is full. The row with the new links is on the
+        // other side of the boundary and moves onto the full page.
+        full: enum { above, below },
+
+        // How many rows down the screen the row with the new links moves.
+        move: i2,
+
+        // No scrollback and a screen taller than one page.
+        tall: bool = false,
+
+        // The active row that the shift discards, if it has links.
+        discard_y: ?size.CellCountInt = null,
+    };
+    for ([_]Case{
+        // Terminal.deleteLines: delete the top line.
+        .{ .seq = "\x1b[1;1H\x1b[M", .full = .above, .move = -1 },
+        // PageList.eraseRowBounded: scroll a region that starts on
+        // the second line.
+        .{ .seq = "\x1b[2;24r\x1b[24;1H\n", .full = .above, .move = -1 },
+        // PageList.eraseRow: scroll a screen that has no scrollback.
+        .{ .seq = "\x1b[S", .full = .above, .move = -1, .tall = true },
+        // Terminal.insertLines: insert a line at the top.
+        .{ .seq = "\x1b[1;1H\x1b[L", .full = .below, .move = 1, .discard_y = 23 },
+        // Screen.cursorScrollAboveRotate: scroll a region that starts
+        // on the top line. The rows above it go to the scrollback, so
+        // the row keeps its place on the screen.
+        .{ .seq = "\x1b[1;2r\x1b[2;1H\n", .full = .below, .move = 0 },
+    }) |case| {
+        // A tall screen has ten rows more than fit on one page.
+        const page_rows = (try pagepkg.std_capacity.adjust(.{ .cols = 80 })).rows;
+        var t = try init(testing.io, alloc, .{
+            .cols = 80,
+            .rows = if (case.tall) page_rows + 10 else 24,
+            .max_scrollback_bytes = if (case.tall) 0 else null,
+        });
+        defer t.deinit(alloc);
+        var s = t.vtStream();
+        defer s.deinit();
+        const pages = &t.screens.active.pages;
+        var buf: [64]u8 = undefined;
+
+        // The page above the boundary comes first in the output.
+        const Step = enum { fill, new };
+        const steps: [2]Step = switch (case.full) {
+            .above => .{ .fill, .new },
+            .below => .{ .new, .fill },
+        };
+        for (steps) |step| switch (step) {
+            // Fill the hyperlink set of the cursor's page, one link
+            // per cell, until it can't take another.
+            .fill => {
+                // Leave the top row of a tall screen blank, because
+                // the scroll discards it.
+                if (case.tall) s.nextSlice("\x1b[2;1H");
+
+                // Debug builds check the whole page after every
+                // write, which is slow here, so pause the checks.
+                // Growing the page makes a new page to pause.
+                var paused: ?*Page = null;
+                defer if (paused) |page| page.pauseIntegrityChecks(false);
+
+                var n: usize = 0;
+                while (true) : (n += 1) {
+                    const page = t.screens.active.cursor.page_pin.node.page();
+                    if (paused != page) {
+                        page.pauseIntegrityChecks(true);
+                        paused = page;
+                    }
+                    if (page.capacity.hyperlink_bytes == std.math.maxInt(size.HyperlinkCountInt) and
+                        page.hyperlink_set.count() + 1 == page.hyperlink_set.layout.cap) break;
+
+                    // The set has to fill before the page runs out
+                    // of cells, or this would never end.
+                    try testing.expect(n < @as(usize, page_rows) * 80);
+                    s.nextSlice(try std.fmt.bufPrint(
+                        &buf,
+                        "\x1b]8;;http://old/{d}\x1b\\o",
+                        .{n},
+                    ));
+                    s.nextSlice("\x1b]8;;\x1b\\");
+                }
+
+                // Below the boundary the cursor stays on its row, so
+                // that three rows of the first page remain active.
+                if (case.full == .above) s.nextSlice("\r\n");
+            },
+
+            // Print a row of new links next to the page boundary.
+            .new => {
+                if (case.tall) {
+                    s.nextSlice(try std.fmt.bufPrint(
+                        &buf,
+                        "\x1b[{d};1H",
+                        .{pages.pages.first.?.rows() + 1},
+                    ));
+                } else {
+                    // Blank rows until the cursor is on the first row
+                    // of a second page, again without the slow checks.
+                    {
+                        const page = pages.pages.first.?.page();
+                        page.pauseIntegrityChecks(true);
+                        defer page.pauseIntegrityChecks(false);
+                        while (pages.pages.first.?.next == null) s.nextSlice("\r\n");
+                    }
+                    if (case.full == .below) s.nextSlice("\x1b[1A");
+                }
+                for (0..80) |x| s.nextSlice(try std.fmt.bufPrint(
+                    &buf,
+                    "\x1b]8;;http://new/{d}\x1b\\n",
+                    .{x},
+                ));
+                s.nextSlice("\x1b]8;;\x1b\\\r\n");
+            },
+        };
+        try testing.expect(pages.pages.first.?.next != null);
+        try testing.expect(pages.pages.first.?.next.?.next == null);
+
+        // The row with the new links is next to the page boundary
+        // and inside the active area.
+        const first_rows = pages.pages.first.?.rows();
+        const src: PageList.Pin = .{
+            .node = switch (case.full) {
+                .above => pages.pages.last.?,
+                .below => pages.pages.first.?,
+            },
+            .y = switch (case.full) {
+                .above => 0,
+                .below => first_rows - 1,
+            },
+        };
+        const src_y = pages.pointFromPin(.active, src).?.active.y;
+        try testing.expect(src_y >= 2);
+        const link_cells_before = cells: {
+            var count: usize = 0;
+            var node_ = pages.pages.first;
+            while (node_) |node| : (node_ = node.next) count += node.page().hyperlinkCount();
+            if (case.discard_y) |y| for (0..80) |x| {
+                if (pages.getCell(.{ .active = .{
+                    .x = @intCast(x),
+                    .y = y,
+                } }).?.cell.hyperlink) count -= 1;
+            };
+            break :cells count;
+        };
+
+        // A cursor style has to follow the cursor if its row changes page.
+        s.nextSlice("\x1b[1m");
+        s.nextSlice(case.seq);
+        try testing.expect(t.screens.active.cursor.style.flags.bold);
+        try testing.expect(t.screens.active.cursor.style_id != style.default_id);
+        t.screens.active.assertIntegrity();
+
+        // The full page was split to make room.
+        try testing.expectEqual(3, pages.totalPages());
+
+        // The row left its page and kept every one of its links.
+        const dst_y: size.CellCountInt = @intCast(@as(isize, src_y) + case.move);
+        for (0..80) |x| {
+            const list_cell = pages.getCell(.{ .active = .{
+                .x = @intCast(x),
+                .y = dst_y,
+            } }).?;
+            try testing.expect(list_cell.node != src.node);
+            try testing.expectEqual(@as(u21, 'n'), list_cell.cell.content.codepoint.data);
+            try testing.expect(list_cell.cell.hyperlink);
+            const page = list_cell.node.page();
+            const id = page.lookupHyperlink(list_cell.cell).?;
+            const link = page.hyperlink_set.get(page.memory, id);
+            try testing.expectEqualStrings(
+                try std.fmt.bufPrint(&buf, "http://new/{d}", .{x}),
+                link.uri.slice(page.memory),
+            );
+        }
+
+        // No other link was lost.
+        var link_cells: usize = 0;
+        var node_ = pages.pages.first;
+        while (node_) |node| : (node_ = node.next) {
+            const page = node.page();
+            try page.verifyIntegrity(alloc);
+            link_cells += page.hyperlinkCount();
+        }
+        try testing.expectEqual(link_cells_before, link_cells);
+    }
+}
+
+test "Terminal: reflow after a hyperlink capacity step that adds no room" {
+    const alloc = testing.allocator;
+    var t: Terminal = try .init(testing.io, alloc, .{
+        .cols = 80,
+        .rows = 24,
+        .max_scrollback_bytes = null,
+        .max_scrollback_lines = 100_000,
+    });
+    defer t.deinit(alloc);
+
+    var stream = t.vtStream();
+    defer stream.deinit();
+    const pages = &t.screens.active.pages;
+
+    // One cell per link. After 51 links, move down 80 rows: the next
+    // capacity step is sized from links per row, and with 81 rows in
+    // the page it lands on a value that isn't a power of two.
+    var buf: [64]u8 = undefined;
+    for (0..1663) |i| {
+        stream.nextSlice(try std.fmt.bufPrint(&buf, "\x1b]8;;https://e/{d}\x07a\x1b]8;;\x07", .{i}));
+        if (i == 50) for (0..80) |_| stream.nextSlice("\r\n");
+    }
+
+    // The set is full, and its capacity is below the largest value but
+    // rounds to the same set, so growing to the largest value adds no
+    // room.
+    {
+        const page = pages.pages.first.?.page();
+        const set = page.usage().hyperlink_set;
+        try testing.expectEqual(set.capacity - 1, set.used);
+        const max = std.math.maxInt(size.HyperlinkCountInt);
+        try testing.expect(page.capacity.hyperlink_bytes < max);
+        var max_cap = page.capacity;
+        max_cap.hyperlink_bytes = max;
+        try testing.expectEqual(
+            set.capacity,
+            Page.layout(max_cap).hyperlink_set_layout.cap,
+        );
+    }
+
+    // More links on a second page.
+    while (pages.pages.first == pages.pages.last) stream.nextSlice("\r\n");
+    for (1663..1763) |i| {
+        stream.nextSlice(try std.fmt.bufPrint(&buf, "\x1b]8;;https://e/{d}\x07a\x1b]8;;\x07", .{i}));
+    }
+
+    // At one column both pages reflow into one page, which starts with
+    // the first page's capacity. Its set fills, and growing it can't
+    // add room, so the reflow must move on to a new page.
+    try t.resize(alloc, .{ .cols = 1, .rows = 24 });
+
+    // Every link survived the reflow.
+    var link_cells: usize = 0;
+    var node_ = pages.pages.first;
+    while (node_) |node| : (node_ = node.next) {
+        const page = node.page();
+        try page.verifyIntegrity(alloc);
+        link_cells += page.hyperlinkCount();
+    }
+    try testing.expectEqual(1763, link_cells);
 }
