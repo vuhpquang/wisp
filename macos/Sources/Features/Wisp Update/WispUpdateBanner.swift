@@ -31,10 +31,16 @@ struct WispUpdateBanner: View {
                     actions {
                         Button("Update", action: updater.update)
                             .buttonStyle(.borderedProminent)
-                        Button("Later", action: updater.dismiss)
-                            .buttonStyle(.borderless)
                     }
                     .padding(.top, 2)
+                    // Putting it off: hidden from background checks, but
+                    // Check for Updates still shows it.
+                    actions {
+                        Button("Snooze 1 day", action: updater.snooze)
+                        Button("Skip this version", action: updater.skipThisVersion)
+                        Button("Skip all", action: updater.skipAll)
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
 

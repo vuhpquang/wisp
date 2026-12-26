@@ -71,7 +71,7 @@ final class WispUpdater: ObservableObject {
         state = .checking
 
         DispatchQueue.global(qos: .utility).async {
-            let result = Result { () -> State in
+            let result = Result { () -> (State, String?) in
                 if let sourceURL = self.sourceURL, let builtCommit = self.builtCommit {
                     return try Self.checkCheckout(sourceURL, builtCommit: builtCommit)
                 }
@@ -80,11 +80,15 @@ final class WispUpdater: ObservableObject {
 
             DispatchQueue.main.async {
                 switch result {
-                case .success(.upToDate):
+                case .success((.upToDate, _)):
+                    self.availableID = nil
                     self.state = userInitiated ? .upToDate : .idle
                     if userInitiated { self.clearMessage(after: 5) }
-                case .success(let state):
-                    self.state = state
+                case .success((let state, let id)):
+                    self.availableID = id
+                    // Background checks stay quiet about a version the user
+                    // put off. Their own check always shows it.
+                    self.state = !userInitiated && self.isSuppressed(id) ? .idle : state
                 case .failure(let error):
                     // Background checks fail quietly, e.g. when offline.
                     self.state = userInitiated ? .failed(error.localizedDescription) : .idle
@@ -93,20 +97,22 @@ final class WispUpdater: ObservableObject {
         }
     }
 
-    private static func checkCheckout(_ sourceURL: URL, builtCommit: String) throws -> State {
+    /// The state, and the identity of the newest commit (for "skip this version").
+    private static func checkCheckout(_ sourceURL: URL, builtCommit: String) throws -> (State, String?) {
         try git(["fetch", "--quiet", "origin", "main"], in: sourceURL)
         let count = Int(try git(["rev-list", "--count", "\(builtCommit)..origin/main"], in: sourceURL)) ?? 0
-        guard count > 0 else { return .upToDate }
+        guard count > 0 else { return (.upToDate, nil) }
         let latest = try git(["log", "-1", "--format=%s", "origin/main"], in: sourceURL)
-        return .available(summary: count == 1 ? latest : "\(count) changes · \(latest)")
+        let head = try git(["rev-parse", "origin/main"], in: sourceURL)
+        return (.available(summary: count == 1 ? latest : "\(count) changes · \(latest)"), head)
     }
 
     /// Compare the latest GitHub release, tagged `wisp-v<version>`, with this
     /// app's version. Runs off the main thread.
-    private func checkReleases() throws -> State {
+    private func checkReleases() throws -> (State, String?) {
         guard let releaseRepo,
               let url = URL(string: "https://api.github.com/repos/\(releaseRepo)/releases/latest")
-        else { return .upToDate }
+        else { return (.upToDate, nil) }
 
         struct Release: Decodable {
             struct Asset: Decodable {
@@ -124,10 +130,48 @@ final class WispUpdater: ObservableObject {
         let version = release.tag_name.replacingOccurrences(of: "wisp-v", with: "")
         guard WispChangelog.compare(WispChangelog.currentVersion, version) == .orderedAscending,
               let zip = release.assets.first(where: { $0.name.hasSuffix(".zip") })
-        else { return .upToDate }
+        else { return (.upToDate, nil) }
 
         DispatchQueue.main.async { self.releaseZipURL = zip.browser_download_url }
-        return .available(summary: "Wisp \(version)")
+        return (.available(summary: "Wisp \(version)"), version)
+    }
+
+    // MARK: - Putting an update off
+
+    /// Keys in the Wisp defaults. `snoozedUntil` hides background prompts for a
+    /// day, `skippedID` hides one version, `skipAll` hides every background prompt.
+    /// Only the user's own Check for Updates shows them again.
+    static let snoozedUntilKey = "wisp.update.snoozedUntil"
+    static let skippedIDKey = "wisp.update.skippedID"
+    static let skipAllKey = "wisp.update.skipAll"
+
+    /// Identity of the update the banner is showing (nil when none).
+    private(set) var availableID: String?
+
+    private func isSuppressed(_ id: String?) -> Bool {
+        let defaults = UserDefaults.ghostty
+        if defaults.bool(forKey: Self.skipAllKey) { return true }
+        if let until = defaults.object(forKey: Self.snoozedUntilKey) as? Date, until > Date() { return true }
+        if let id, defaults.string(forKey: Self.skippedIDKey) == id { return true }
+        return false
+    }
+
+    /// Hide this update for a day.
+    func snooze() {
+        UserDefaults.ghostty.set(Date().addingTimeInterval(24 * 60 * 60), forKey: Self.snoozedUntilKey)
+        state = .idle
+    }
+
+    /// Hide this version. A newer one shows again.
+    func skipThisVersion() {
+        if let availableID { UserDefaults.ghostty.set(availableID, forKey: Self.skippedIDKey) }
+        state = .idle
+    }
+
+    /// Hide every background prompt until the user runs Check for Updates.
+    func skipAll() {
+        UserDefaults.ghostty.set(true, forKey: Self.skipAllKey)
+        state = .idle
     }
 
     /// Install the update. The running app keeps working; restart it to use
