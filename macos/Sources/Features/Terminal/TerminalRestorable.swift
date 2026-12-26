@@ -160,12 +160,41 @@ class TerminalWindowRestoration: NSObject, NSWindowRestoration {
             return
         }
 
+        // Restored windows open one after another, 80 ms apart, so a session with many tabs doesn't
+        // start every shell in the same instant at launch. The first window is immediate.
+        let index = nextRestoreIndex()
+        let ghostty = appDelegate.ghostty
+        let build = { buildRestoredWindow(state, ghostty: ghostty, completionHandler: completionHandler) }
+        if index == 0 {
+            build()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(min(index, 60) * 80), execute: build)
+        }
+    }
+
+    private static var restoreIndex = 0
+    private static var lastRestoreAt = Date.distantPast
+
+    /// Position of this window in the current restore: restores less than 2 s apart belong to one launch.
+    private static func nextRestoreIndex() -> Int {
+        let now = Date()
+        if now.timeIntervalSince(lastRestoreAt) > 2 { restoreIndex = 0 }
+        lastRestoreAt = now
+        defer { restoreIndex += 1 }
+        return restoreIndex
+    }
+
+    private static func buildRestoredWindow(
+        _ state: TerminalRestorableState,
+        ghostty: Ghostty.App,
+        completionHandler: @escaping (NSWindow?, Error?) -> Void
+    ) {
         // The window creation has to go through our terminalManager so that it
         // can be found for events from libghostty. This uses the low-level
         // createWindow so that AppKit can place the window wherever it should
         // be.
         let c = TerminalController.init(
-            appDelegate.ghostty,
+            ghostty,
             withSurfaceTree: state.surfaceTree)
         guard let window = c.window else {
             completionHandler(nil, TerminalRestoreError.windowDidNotLoad)
