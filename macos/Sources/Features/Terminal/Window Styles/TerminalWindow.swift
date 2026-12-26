@@ -502,7 +502,8 @@ class TerminalWindow: NSWindow {
             guard title != oldValue else { return }
 
             syncWindowTitleAppearance()
-            NotificationCenter.default.post(name: TabSidebarState.tabsDidChange, object: self)
+            // Coalesced: programs animate their titles (Claude Code's spinner).
+            TabSidebarState.titleDidChange()
         }
     }
 

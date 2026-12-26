@@ -12,6 +12,21 @@ final class TabSidebarState: ObservableObject {
     /// order, titles, colors, selection.
     static let tabsDidChange = Notification.Name("com.mitchellh.ghostty.tabSidebarTabsDidChange")
 
+    /// Set while a title-only `tabsDidChange` is scheduled. Programs such as Claude Code change the
+    /// title several times a second (a spinner), so with 15 sessions open the sidebar and the tab
+    /// history would otherwise rebuild many times a second. Title changes are coalesced to one a second.
+    private static var titlePending = false
+
+    /// A window's title changed. Posts `tabsDidChange` at most once a second for title changes.
+    @MainActor static func titleDidChange() {
+        guard !titlePending else { return }
+        titlePending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            titlePending = false
+            NotificationCenter.default.post(name: tabsDidChange, object: nil)
+        }
+    }
+
     static let defaultWidth: CGFloat = 220
     static let widthRange: ClosedRange<CGFloat> = 150...420
 

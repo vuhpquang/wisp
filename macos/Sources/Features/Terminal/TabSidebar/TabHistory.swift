@@ -68,6 +68,8 @@ final class TabHistoryStore: ObservableObject {
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var lastSavedSnapshot: Data?
+    private var lastSnapshotWrite = Date.distantPast
+    private static let snapshotInterval: TimeInterval = 15
     private var massCloseWork: DispatchWorkItem?
     private var started = false
     /// Wisp is quitting: windows that close now aren't closed tabs.
@@ -325,9 +327,14 @@ final class TabHistoryStore: ObservableObject {
             return tab
         }
         guard let data = try? JSONEncoder().encode(tabs), data != lastSavedSnapshot else { return }
+        // Titles change several times a second (agent spinners). Write at most every 15 s; a change
+        // is picked up by the next refresh once the interval has passed.
+        let now = Date()
+        guard now.timeIntervalSince(lastSnapshotWrite) >= Self.snapshotInterval else { return }
         lastSavedSnapshot = data
+        lastSnapshotWrite = now
         defaults.set(data, forKey: Self.snapshotKey)
-        defaults.set(Date(), forKey: Self.snapshotKey + "At")
+        defaults.set(now, forKey: Self.snapshotKey + "At")
     }
 
     private func loadSnapshot() -> [ClosedTab]? {
@@ -369,10 +376,23 @@ enum ClaudeSession {
     static func resumeCommand(for surface: Ghostty.SurfaceView) -> String? {
         // Only ever called on the main thread (sidebar refresh and tab closing).
         let foreground = MainActor.assumeIsolated { surface.surfaceModel?.foregroundPID }
-        guard let pid = foreground, pid > 0,
-              let info = info(pid: pid_t(pid)) else { return nil }
-        return command(for: info)
+        guard let pid = foreground, pid > 0 else { return nil }
+        let key = pid_t(pid)
+
+        // Reading a process's arguments and environment costs a sysctl per call; the history
+        // asks for every tab every few seconds. A process's session doesn't change, so the answer
+        // is kept for a while per pid.
+        if let cached = commandCache[key], Date().timeIntervalSince(cached.at) < commandCacheTTL {
+            return cached.command
+        }
+        let command = info(pid: key).map(command(for:))
+        if commandCache.count > 256 { commandCache.removeAll() }
+        commandCache[key] = (Date(), command)
+        return command
     }
+
+    private static var commandCache: [pid_t: (at: Date, command: String?)] = [:]
+    private static let commandCacheTTL: TimeInterval = 10
 
     static func info(pid: pid_t) -> Info? {
         guard let process = ProcArgs.read(pid), isClaude(process.arguments) else { return nil }
