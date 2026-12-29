@@ -118,6 +118,25 @@ struct CommitDraftTests {
         #expect(!SuperNodeSecretCheck.findings(in: [patch(path, ["+" + line.replacingOccurrences(of: "%", with: value)])]).isEmpty)
     }
 
+    /// Terraform, Go and hand-aligned config put a lot of space around "=".
+    @Test(arguments: [1, 9, 40, 300], [" ", "\t"])
+    func alignedValuesAreFlagged(count: Int, blank: String) {
+        let value = "abcd1234" + "efgh5678", space = String(repeating: blank, count: count)
+        for (path, line) in [
+            ("main.tf", "password\(space)=\(space)\"\(value)\""), ("x.tfvars", "db_password\(space)=\(space)\(value)"),
+            ("a.go", "\(space)Password:\(space)\"\(value)\","), ("a.yml", "\(space)api_key:\(space)\(value)"),
+        ] {
+            #expect(!SuperNodeSecretCheck.findings(in: [patch(path, ["+" + line])]).isEmpty, "\(path)")
+        }
+    }
+
+    @Test func oddValuesAreFlagged() {
+        let user = String(repeating: "u", count: 120)
+        for line in ["+password = \"ab`cd1234" + "efgh\"", "+db = \"postgres://\(user):s3cret" + "pass@host/db\"", "+token = \"%abcd1234" + "efgh\""] {
+            #expect(!SuperNodeSecretCheck.findings(in: [patch("a.js", [line])]).isEmpty, "\(line)")
+        }
+    }
+
     @Test(arguments: [
         ("a.ts", "tokenType: \"refresh\","), ("a.ts", "tokenUrl: \"https://example.com/oauth2/token\""),
         ("en.json", "\"password\": \"Enter your password\""), ("a.py", "connect(password=settings.password)"),
@@ -132,6 +151,8 @@ struct CommitDraftTests {
     @Test func aVeryLongLineIsCheckedQuickly() {
         let long = "+" + String(repeating: "abc3", count: 50_000)
         let started = Date()
+        let blank = Array(repeating: "+", count: 50_000)
+        _ = SuperNodeSecretCheck.findings(in: [patch("a.yml", blank)])
         let findings = SuperNodeSecretCheck.findings(in: [patch("a.js", [long, "+password = \"abcd1234" + "efgh\""])])
         #expect(!findings.isEmpty)
         #expect(Date().timeIntervalSince(started) < 10)

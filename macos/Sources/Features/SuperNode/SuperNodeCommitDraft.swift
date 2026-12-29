@@ -76,15 +76,16 @@ enum SuperNodeSecretCheck {
         return nil
     }
 
-    // Every repeat in the patterns has an upper limit, or starts at a fixed text or
-    // the start of a line. Without that, one long line of a minified file takes minutes.
+    // Every repeat in the patterns has an upper limit, or follows a fixed text or the
+    // start of a line. Without that, one long line of a minified file takes minutes.
 
     /// Names that usually hold a secret.
     private static let word = "(?:password|passwd|passphrase|pwd|secret|token|credential|api[_-]?key|private[_-]?key|access[_-]?key|auth[_-]?key"
         + "|signing[_-]?key|encryption[_-]?key)"
     /// "=", ":", ":=" or "=>", with a type in front or not: `apiKey: String = `.
-    private static let assign = #"["'`]?\s{0,8}(?::\s{0,4}[\w.<>?\[\]]{1,40}\s{0,8})?(?::=|=>|=|:)\s{0,8}[bfru@]{0,2}["'`]"#
-    private static let quotedValue = #"(?:[^"'`\s]{8,512}["'`]|[^"'`\s]{512})"#
+    /// Aligned code has any amount of space around it; `*+` takes it all at once.
+    private static let assign = #"["'`]?\s*+(?::\s*+[\w.<>?\[\]]{1,40}\s*+)?(?::=|=>|=|:)\s*+[bfru@]{0,2}["'`]"#
+    private static let quotedValue = #"(?:[^"'\s]{8,512}["'`]|[^"'\s]{512})"#
 
     /// Files where a value stands without quotes. In code that would be a variable.
     /// "" is for names without an extension, such as Dockerfile.
@@ -95,8 +96,8 @@ enum SuperNodeSecretCheck {
 
     private static let configPatterns = compile([
         // db_password: hunter2hunter2, export api_key=…, ENV db_password …
-        ("password or key", #"(?im)^[ \t-]{0,80}(?:(?:export|env|arg|local|readonly|declare|set)[ \t]+)?[\w.-]{0,80}"# + word
-            + #"[\w.-]{0,40}[ \t]{0,8}[:=][ \t]{0,8}(?!["']?[$<{(])["']?[^\s"']{8}[^\s"']*["']?\s*$"#),
+        ("password or key", #"(?im)^(?:[^\S\n]|-)*+(?:(?:export|env|arg|local|readonly|declare|set)[ \t]+)?[\w.-]{0,120}"# + word
+            + #"[\w.-]{0,80}\s*+[:=][ \t]*+(?!["']?[$<{])["']?[^\s"']{8}[^\s"']*["']?\s*$"#),
     ])
 
     private static let patterns = compile([
@@ -118,15 +119,15 @@ enum SuperNodeSecretCheck {
         ("access token", #"\beyJ[A-Za-z0-9_-]{10,4096}\.eyJ[A-Za-z0-9_-]{10}"#),
         ("access token", #"(?i)\b(?:bearer|basic)\s{1,4}(?=[A-Za-z._~+/=-]{0,200}[0-9])[A-Za-z0-9._~+/=-]{16}"#),
         ("token in a URL", #"(?i)[?&](?:[a-z_-]{0,20}token|[a-z_-]{0,20}key|secret|sig|signature|password)=[\w%.~+/-]{16}"#),
-        ("password in a URL", #"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s/:@"']{0,100}:[^\s/@"'$<{]{4,200}@"#),
+        ("password in a URL", #"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s/:@"']{0,500}:[^\s/@"'$<{]{4,2000}@"#),
         // password = "…", "apiKey": '…', token := "…"
-        ("password or key", "(?i)" + word + assign + #"(?![$<{%])"# + quotedValue),
+        ("password or key", "(?i)" + word + assign + #"(?![$<{])"# + quotedValue),
         // secretKey: "…". Many names only contain the word (tokenType: "refresh"), so the value must look like a key.
-        ("password or key", "(?i)" + word + #"[\w-]{1,40}"# + assign + #"(?![$<{%]|https?://)(?=[^"'`\s0-9]{0,200}[0-9]|[^"'`\s]{20})"# + quotedValue),
+        ("password or key", "(?i)" + word + #"[\w-]{1,40}"# + assign + #"(?![$<{]|%[sd(]|https?://)(?=[^"'\s0-9]{0,200}[0-9]|[^"'\s]{20})"# + quotedValue),
         // API_TOKEN=…, also after ENV, export or -e.
-        ("password or key", #"(?<![\w.])[A-Z0-9_]{0,60}(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]{0,40}=(?!["']?[$<{(])["']?[^\s"']{8}"#),
+        ("password or key", #"(?<![\w.])[A-Z0-9_]{0,120}(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]{0,120}=(?!["']?[$<{])["']?[^\s"']{8}"#),
         // --password …
-        ("password or key", #"(?i)(?<![\w-])--[\w-]{0,30}"# + word + #"[\w-]{0,20}[= ]["']?(?![$<{(])(?=[^\s"'0-9]{0,200}[0-9])[^\s"']{8}"#),
+        ("password or key", #"(?i)(?<![\w-])--[\w-]{0,30}"# + word + #"[\w-]{0,20}(?:=|\s++)["']?(?![$<{(])(?=[^\s"'0-9]{0,200}[0-9])[^\s"']{8}"#),
     ])
 
     private static func compile(_ patterns: [(String, String)]) -> [(kind: String, regex: NSRegularExpression)] {
