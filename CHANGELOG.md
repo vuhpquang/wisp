@@ -4,6 +4,12 @@ Wisp's own changes. The terminal underneath follows upstream Ghostty, merged wee
 Wisp shows the new sections of this file after it updates itself; the build scripts
 take the version from the first heading.
 
+## 0.4.3 - 2026-12-29
+
+### SuperNode
+- The check for secrets before a commit draft finds values lined up with many spaces again, as in
+  Terraform and Go files. 0.4.2 missed those.
+
 ## 0.4.2 - 2026-12-29
 
 ### SuperNode
