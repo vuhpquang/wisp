@@ -36,6 +36,8 @@ struct AgentSession: Identifiable, Equatable {
     let branch: String?
     let workspace: TabWorkspace?
     let runningSince: Date?
+    /// The Claude Code session it runs, to find its token use.
+    let claudeSessionID: String?
     weak var surface: Ghostty.SurfaceView?
     weak var window: NSWindow?
 
@@ -43,6 +45,7 @@ struct AgentSession: Identifiable, Equatable {
         lhs.id == rhs.id && lhs.title == rhs.title && lhs.status == rhs.status
             && lhs.directory == rhs.directory && lhs.branch == rhs.branch
             && lhs.workspace == rhs.workspace && lhs.runningSince == rhs.runningSince
+            && lhs.claudeSessionID == rhs.claudeSessionID
     }
 }
 
@@ -133,6 +136,7 @@ final class AgentMonitorModel: ObservableObject {
             branch: pwd.flatMap(TabGitInfo.branch(at:)),
             workspace: store.workspaces.first { $0.id == workspaceID },
             runningSince: runningSince,
+            claudeSessionID: ClaudeSession.sessionID(for: surface),
             surface: surface,
             window: window)
     }
@@ -157,6 +161,7 @@ final class AgentMonitorWindowController: NSWindowController, NSWindowDelegate {
     static let shared = AgentMonitorWindowController()
 
     private let model = AgentMonitorModel()
+    private let usage = ClaudeUsageModel()
 
     private init() {
         let window = NSPanel(
@@ -168,10 +173,11 @@ final class AgentMonitorWindowController: NSWindowController, NSWindowDelegate {
         window.isFloatingPanel = true
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: AgentMonitorView(model: model))
+        window.contentView = NSHostingView(rootView: AgentMonitorView(model: model, usage: usage))
         window.center()
         super.init(window: window)
         window.delegate = self
+        usage.openSessions = { [weak model] in Set(model?.sessions.compactMap(\.claudeSessionID) ?? []) }
     }
 
     @available(*, unavailable)
@@ -185,12 +191,14 @@ final class AgentMonitorWindowController: NSWindowController, NSWindowDelegate {
         } else {
             WispTelemetry.featureOpened("agent_monitor")
             model.start()
+            usage.start()
             showWindow(nil)
         }
     }
 
     func windowWillClose(_ notification: Notification) {
         model.stop()
+        usage.stop()
     }
 }
 
@@ -198,8 +206,18 @@ final class AgentMonitorWindowController: NSWindowController, NSWindowDelegate {
 
 struct AgentMonitorView: View {
     @ObservedObject var model: AgentMonitorModel
+    @ObservedObject var usage: ClaudeUsageModel
 
     var body: some View {
+        VStack(spacing: 0) {
+            ClaudeTodayBar(usage: usage)
+            Divider()
+            sessions
+        }
+        .frame(minWidth: 400, minHeight: 240)
+    }
+
+    private var sessions: some View {
         Group {
             if model.sessions.isEmpty {
                 VStack(spacing: 8) {
@@ -217,17 +235,20 @@ struct AgentMonitorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(model.sessions) { session in
-                    AgentRow(session: session) { model.focus(session) }
+                    AgentRow(
+                        session: session,
+                        usage: session.claudeSessionID.flatMap { usage.snapshot?.sessions[$0] }
+                    ) { model.focus(session) }
                 }
                 .listStyle(.inset)
             }
         }
-        .frame(minWidth: 360, minHeight: 240)
     }
 }
 
 private struct AgentRow: View {
     let session: AgentSession
+    let usage: ClaudeUsageSnapshot.Session?
     let onFocus: () -> Void
 
     var body: some View {
@@ -258,6 +279,8 @@ private struct AgentRow: View {
             }
 
             Spacer()
+
+            if let usage { ClaudeContextMeter(session: usage) }
 
             VStack(alignment: .trailing, spacing: 2) {
                 Text(session.status.label)

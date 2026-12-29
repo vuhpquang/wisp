@@ -391,6 +391,21 @@ enum ClaudeSession {
         return command
     }
 
+    /// The Claude Code session in the terminal's foreground, for the usage meter. Kept for a while
+    /// per process, like `resumeCommand`.
+    static func sessionID(for surface: Ghostty.SurfaceView) -> String? {
+        let foreground = MainActor.assumeIsolated { surface.surfaceModel?.foregroundPID }
+        guard let pid = foreground, pid > 0 else { return nil }
+        let key = pid_t(pid)
+        if let cached = sessionCache[key], Date().timeIntervalSince(cached.at) < commandCacheTTL { return cached.id }
+        let id = info(pid: key)?.sessionId
+        if sessionCache.count > 256 { sessionCache.removeAll() }
+        sessionCache[key] = (Date(), id)
+        return id
+    }
+
+    private static var sessionCache: [pid_t: (at: Date, id: String?)] = [:]
+
     private static var commandCache: [pid_t: (at: Date, command: String?)] = [:]
     private static let commandCacheTTL: TimeInterval = 10
 
