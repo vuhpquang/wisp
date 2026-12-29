@@ -187,7 +187,7 @@ final class WispSettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 580),
+            contentRect: NSRect(x: 0, y: 0, width: 740, height: 580),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false)
@@ -220,7 +220,7 @@ struct WispSettingsView: View {
     @State private var selection: Pane = .appearance
 
     enum Pane: CaseIterable, Identifiable {
-        case appearance, window, terminal, tabs, keyboard, quickTerminal, privacy
+        case appearance, window, terminal, tabs, agents, keyboard, quickTerminal, privacy
 
         var id: Self { self }
 
@@ -230,6 +230,7 @@ struct WispSettingsView: View {
             case .window: "Window"
             case .terminal: "Terminal"
             case .tabs: "Tabs"
+            case .agents: "Agents"
             case .keyboard: "Keyboard"
             case .quickTerminal: "Quick Terminal"
             case .privacy: "Privacy"
@@ -242,6 +243,7 @@ struct WispSettingsView: View {
             case .window: "macwindow"
             case .terminal: "terminal"
             case .tabs: "sidebar.left"
+            case .agents: "sparkles"
             case .keyboard: "keyboard"
             case .quickTerminal: "rectangle.topthird.inset.filled"
             case .privacy: "hand.raised"
@@ -286,6 +288,7 @@ struct WispSettingsView: View {
                 case .window: window
                 case .terminal: terminal
                 case .tabs: tabs
+                case .agents: WispAgentSettings()
                 case .keyboard: WispKeybindingsView().padding(12)
                 case .quickTerminal: WispQuickTerminalSettings()
                 case .privacy: WispPrivacySettings()
@@ -320,7 +323,7 @@ struct WispSettingsView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
-        .frame(width: 680, height: 580)
+        .frame(width: 740, height: 580)
     }
 
     // MARK: Tabs
