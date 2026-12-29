@@ -78,7 +78,13 @@ enum SuperNodeHooks {
     }
 
     static func shellQuote(_ string: String) -> String {
-        "'" + string.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        // Scalar by scalar: a quote followed by a combining mark is one Character,
+        // which a search for "'" misses, and the shell would end the text there.
+        var quoted = "'"
+        for scalar in string.unicodeScalars {
+            if scalar == "'" { quoted += "'\\''" } else { quoted.unicodeScalars.append(scalar) }
+        }
+        return quoted + "'"
     }
 
     /// The decision a permission hook prints, as one line of JSON.

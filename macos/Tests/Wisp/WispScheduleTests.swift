@@ -148,4 +148,22 @@ struct WispScheduleTests {
         try "not json".write(to: url, atomically: true, encoding: .utf8)
         #expect(file.load() == nil)
     }
+
+    /// Runs the line in a real shell: a quote with a combining accent after it is
+    /// one Character in Swift, but still ends a quoted text in the shell.
+    @Test func aPromptCannotEndItsQuotes() throws {
+        var schedule = WispSchedule(name: "t", kind: .prompt)
+        schedule.claudeCommand = "printf %s"
+        for prompt in ["it's; echo INJECTED", "it'\u{301}; echo INJECTED; echo '\u{301}", "$(echo INJECTED) `echo INJECTED` \\' ; echo INJECTED"] {
+            schedule.text = prompt
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            process.arguments = ["-fc", try #require(schedule.commandLine)]
+            process.standardOutput = output
+            try process.run()
+            let printed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            #expect(Array(printed.unicodeScalars) == Array(prompt.unicodeScalars))
+        }
+    }
 }
