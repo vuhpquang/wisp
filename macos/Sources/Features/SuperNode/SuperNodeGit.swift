@@ -213,14 +213,14 @@ enum SuperNodeGit {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return "" }
         if data.prefix(8000).contains(0) { return "diff --git a/\(path) b/\(path)\nBinary file\n" }
         let text = String(decoding: data.prefix(maxPatchLength), as: UTF8.self)
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = SuperNodePatchFile.lines(of: text)
         return "diff --git a/\(path) b/\(path)\nnew file\n@@ -0,0 +1,\(lines.count) @@\n"
             + lines.map { "+" + $0 }.joined(separator: "\n")
     }
 
     /// The first line a patch changes in the new file, to open an editor there.
     static func firstChangedLine(in patch: String) -> Int? {
-        for line in patch.split(separator: "\n") where line.hasPrefix("@@") {
+        for line in SuperNodePatchFile.lines(of: patch) where line.hasPrefix("@@") {
             // @@ -12,3 +14,5 @@
             guard let plus = line.range(of: " +") else { continue }
             let digits = line[plus.upperBound...].prefix { $0.isNumber }
@@ -421,7 +421,7 @@ final class SuperNodeGitModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let files = SuperNodeGit.stagedPatch(in: directory)
             let subjects = SuperNodeGit.recentSubjects(in: directory)
-            let findings = SuperNodeSecretCheck.findings(in: files)
+            let findings = SuperNodeSecretCheck.findings(in: files, stagedPaths: SuperNodeGit.stagedPaths(in: directory))
             DispatchQueue.main.async {
                 guard let self, self.drafter === drafter else { return }
                 guard !files.isEmpty else {
@@ -434,7 +434,9 @@ final class SuperNodeGitModel: ObservableObject {
                 }
                 let flagged = Set(findings.map(\.path))
                 let rest = files.filter { !flagged.contains($0.path) }
-                ask(findings, !rest.isEmpty) { [weak self] choice in
+                // Only what can be found in the patch can be left out of it.
+                let canLeaveOut = !rest.isEmpty && flagged.isSubset(of: files.map(\.path))
+                ask(findings, canLeaveOut) { [weak self] choice in
                     guard let self, self.drafter === drafter else { return }
                     switch choice {
                     case .sendAll: self.send(files, subjects: subjects, with: drafter)
@@ -571,6 +573,22 @@ struct SuperNodePatchFile: Identifiable, Equatable {
         (header + [hunk.header] + hunk.lines).joined(separator: "\n") + "\n"
     }
 
+    /// Splits at every line feed. `split(separator: "\n")` doesn't: Swift takes
+    /// "\r\n" as one character, so files with Windows line ends would stay in one
+    /// piece, together with the start of the next file. The "\r" is kept.
+    static func lines(of text: String) -> [String] {
+        text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// The name the file had before, when git reports a rename or a copy.
+    var oldPath: String? {
+        for prefix in ["rename from ", "copy from "] {
+            if let line = header.first(where: { $0.hasPrefix(prefix) }) { return String(line.dropFirst(prefix.count)) }
+        }
+        return nil
+    }
+
     static func parse(_ text: String) -> [SuperNodePatchFile] {
         var files: [SuperNodePatchFile] = []
         var header: [String] = []
@@ -595,7 +613,7 @@ struct SuperNodePatchFile: Identifiable, Equatable {
             hunks = []
         }
 
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+        for line in lines(of: text) {
             if line.hasPrefix("diff --git ") {
                 finishFile()
                 header = [line]

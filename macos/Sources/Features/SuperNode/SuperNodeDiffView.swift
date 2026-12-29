@@ -594,7 +594,8 @@ private struct SuperNodePatchRow: Identifiable {
         var rows: [SuperNodePatchRow] = []
         for (offset, line) in hunk.lines.enumerated() {
             let index = "\(hunk.id)-\(offset)"
-            let body = String(line.dropFirst())
+            var body = String(line.dropFirst())
+            if body.unicodeScalars.last == "\r" { body.unicodeScalars.removeLast() }
             switch line.first ?? " " {
             case "+":
                 rows.append(SuperNodePatchRow(id: index, kind: .added, old: nil, new: new, text: body))

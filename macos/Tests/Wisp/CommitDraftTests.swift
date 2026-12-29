@@ -41,6 +41,68 @@ struct CommitDraftTests {
         }
     }
 
+    /// Runs git for real: what it prints is what is checked and sent.
+    private func stagedFindings(_ before: [String: String], _ change: (URL) throws -> Void) throws -> [String: [String]] {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wisp-draft-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func git(_ arguments: String...) {
+            _ = SuperNodeGit.run(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"] + arguments, in: folder.path)
+        }
+        for (path, text) in before { try Data(text.utf8).write(to: folder.appendingPathComponent(path)) }
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-q", "-m", "start")
+        try change(folder)
+        git("add", "-A")
+        let files = SuperNodeGit.stagedPatch(in: folder.path)
+        #expect(!files.isEmpty)
+        let findings = SuperNodeSecretCheck.findings(in: files, stagedPaths: SuperNodeGit.stagedPaths(in: folder.path))
+        return Dictionary(grouping: findings, by: \.path).mapValues { $0.map(\.kind) }
+    }
+
+    @Test func aRenamedPrivateFileIsStillPrivate() throws {
+        let found = try stagedFindings([".env": "A=1\nB=2\nC=3\n"]) {
+            try FileManager.default.moveItem(at: $0.appendingPathComponent(".env"), to: $0.appendingPathComponent("settings.txt"))
+        }
+        #expect(found["settings.txt"] == ["was .env, .env file"])
+    }
+
+    @Test func theLineAfterAHunkHeaderIsChecked() throws {
+        let body = "API_" + "TOKEN=abcd1234efgh\n" + (1...9).map { "  v\($0): \($0)\n" }.joined()
+        let found = try stagedFindings(["notes.md": body]) {
+            try Data(body.replacingOccurrences(of: "v8: 8", with: "v8: 80").utf8).write(to: $0.appendingPathComponent("notes.md"))
+        }
+        #expect(found["notes.md"] == ["password or key"])
+    }
+
+    @Test func windowsLineEndsDontHideTheNextFile() throws {
+        let found = try stagedFindings(["a.txt": "one\r\n"]) {
+            try Data("one\r\ntwo\r\n".utf8).write(to: $0.appendingPathComponent("a.txt"))
+            try Data("X=1\r\n".utf8).write(to: $0.appendingPathComponent("b.env"))
+        }
+        #expect(found == ["b.env": [".env file"]])
+    }
+
+    @Test func windowsLineEndsStayInAPatch() {
+        let text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n one\r\n+two\r\n"
+        let files = SuperNodePatchFile.parse(text)
+        #expect(files[0].hunks[0].lines == [" one\r", "+two\r"])
+        #expect(files[0].patch(for: files[0].hunks[0]) == text)
+    }
+
+    @Test func aPrivateNameMissingFromThePatchIsReported() {
+        let findings = SuperNodeSecretCheck.findings(in: [patch("a.ts", ["+let a = 1"])], stagedPaths: ["a.ts", "odd\tname/.env"])
+        #expect(findings.map(\.path) == ["odd\tname/.env"])
+    }
+
+    @Test func configValuesNeedNoQuotes() {
+        let line = "+  db_" + "password: hunter2hunter2"
+        #expect(!SuperNodeSecretCheck.findings(in: [patch("app.yml", [line])]).isEmpty)
+        #expect(SuperNodeSecretCheck.findings(in: [patch("app.py", ["+password = read_password()"])]).isEmpty)
+        #expect(SuperNodeSecretCheck.findings(in: [patch("app.yml", ["+password: ${DB_PASSWORD}", "+tokens: 12"])]).isEmpty)
+    }
+
     @Test func ordinaryCodeIsNotFlagged() {
         let lines = [
             "+let token = tokenizer.next()",

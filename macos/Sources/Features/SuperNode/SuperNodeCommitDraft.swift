@@ -10,19 +10,45 @@ enum SuperNodeSecretCheck {
     }
 
     /// Files whose diff looks like it has something private in it.
-    static func findings(in files: [SuperNodePatchFile]) -> [Finding] {
+    ///
+    /// `stagedPaths` is git's own list of the names involved. A private one that
+    /// can't be matched to a file of the patch is reported too.
+    static func findings(in files: [SuperNodePatchFile], stagedPaths: [String] = []) -> [Finding] {
         var found: [Finding] = []
         for file in files {
             if let kind = privateFile(file.path) { found.append(Finding(path: file.path, kind: kind)) }
-            // Removed and unchanged lines are sent too, so they count as well.
-            let text = file.hunks.flatMap(\.lines).map { String($0.dropFirst()) }.joined(separator: "\n")
-            for (kind, regex) in patterns
-            where regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
+            if let old = file.oldPath, let kind = privateFile(old) {
+                found.append(Finding(path: file.path, kind: "was \(old), \(kind)"))
+            }
+            for kind in secrets(in: sentText(of: file), path: file.path) {
                 found.append(Finding(path: file.path, kind: kind))
             }
         }
+        let known = Set(files.flatMap { [$0.path, $0.oldPath].compactMap { $0 } })
+        for path in stagedPaths where !known.contains(path) {
+            if let kind = privateFile(path) { found.append(Finding(path: path, kind: kind)) }
+        }
         var seen: Set<Finding> = []
         return found.filter { seen.insert($0).inserted }
+    }
+
+    /// Everything of a file that ends up in the prompt: also removed and unchanged
+    /// lines, and the line git repeats after "@@ … @@". Without the +, - and space
+    /// in front, so patterns can look at the start of a line.
+    private static func sentText(of file: SuperNodePatchFile) -> String {
+        let hunks = file.hunks.flatMap { hunk -> [String] in
+            let context = hunk.header.range(of: " @@").map { String(hunk.header[$0.upperBound...].drop { $0 == " " }) }
+            return [context ?? hunk.header] + hunk.lines.map { String($0.dropFirst()) }
+        }
+        return (file.header + hunks).joined(separator: "\n")
+    }
+
+    /// The kinds of secrets a text seems to hold.
+    static func secrets(in text: String, path: String = "") -> [String] {
+        let range = NSRange(text.startIndex..., in: text)
+        let isConfig = configExtensions.contains((path.lowercased() as NSString).pathExtension)
+        return (isConfig ? patterns + configPatterns : patterns)
+            .filter { $0.regex.firstMatch(in: text, range: range) != nil }.map(\.kind)
     }
 
     /// What kind of private file a path is, or nil.
@@ -44,7 +70,17 @@ enum SuperNodeSecretCheck {
         return nil
     }
 
-    private static let patterns: [(kind: String, regex: NSRegularExpression)] = [
+    /// Files where a value stands without quotes. In code that would be a variable.
+    private static let configExtensions: Set<String> = [
+        "yml", "yaml", "properties", "ini", "toml", "conf", "cfg", "config", "tfvars", "txt",
+    ]
+
+    private static let configPatterns = compile([
+        // db_password: hunter2hunter2
+        ("password or key", #"(?im)^[\s-]*[\w.-]*(password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]*\s*[:=][ \t]*(?!["']?[$<{])[^\s"']{8,}\s*$"#),
+    ])
+
+    private static let patterns = compile([
         ("private key", #"-----BEGIN [A-Z ]*PRIVATE KEY"#),
         ("AWS key", #"\b(AKIA|ASIA)[0-9A-Z]{16}\b"#),
         ("GitHub token", #"\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"#),
@@ -59,8 +95,12 @@ enum SuperNodeSecretCheck {
         ("password or key", #"(?i)(password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key)["']?\s*[:=]\s*["'](?![$<{])[^"'\s]{8,}["']"#),
         // API_TOKEN=…, as in shell files.
         ("password or key", #"(?m)^\s*(export\s+)?[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*=(?!["']?[$<{])[^\s"']{8,}"#),
-    ].compactMap { kind, pattern in
-        (try? NSRegularExpression(pattern: pattern)).map { (kind, $0) }
+    ])
+
+    private static func compile(_ patterns: [(String, String)]) -> [(kind: String, regex: NSRegularExpression)] {
+        patterns.compactMap { kind, pattern in
+            (try? NSRegularExpression(pattern: pattern)).map { (kind, $0) }
+        }
     }
 }
 
@@ -246,8 +286,15 @@ extension SuperNodeGit {
         return SuperNodePatchFile.parse(patch.output)
     }
 
+    /// The names of all staged files, with both names of a renamed one.
+    static func stagedPaths(in directory: String) -> [String] {
+        run(["diff", "--cached", "--name-only", "--no-renames", "-z"], in: directory).output
+            .split(separator: "\0").map(String.init)
+    }
+
+    /// The last commit subjects, without any that looks like it holds a secret.
     static func recentSubjects(in directory: String) -> [String] {
-        run(["log", "-10", "--no-merges", "--format=%s"], in: directory).output
-            .split(separator: "\n").map(String.init)
+        SuperNodePatchFile.lines(of: run(["log", "-10", "--no-merges", "--format=%s"], in: directory).output)
+            .filter { !$0.isEmpty && SuperNodeSecretCheck.secrets(in: $0).isEmpty }
     }
 }
