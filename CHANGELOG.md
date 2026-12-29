@@ -4,6 +4,19 @@ Wisp's own changes. The terminal underneath follows upstream Ghostty, merged wee
 Wisp shows the new sections of this file after it updates itself; the build scripts
 take the version from the first heading.
 
+## 0.4.2 - 2026-12-29
+
+### SuperNode
+- Before drafting a commit message, Wisp now recognizes many more passwords and keys: names like
+  SECRET_KEY and secretKey, Go, Swift, Ruby and Dockerfile styles, Bearer tokens, webhook links, more
+  services' keys, and files such as .dev.vars and Terraform state. 0.4.0 and 0.4.1 could send these without
+  asking. It looks for known patterns, so it can still miss one: check what you stage.
+- A draft no longer hangs when a staged file has a very long line.
+
+### Scheduled Runs
+- A prompt with an accent mark right after an apostrophe can't end its quotes any more, which could
+  run the rest of the prompt as a command.
+
 ## 0.4.1 - 2026-12-29
 
 ### SuperNode
