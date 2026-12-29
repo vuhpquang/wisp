@@ -27,6 +27,11 @@ A file for [guiding coding agents](https://agents.md/) working on Wisp.
   - `macos/Sources/Features/Wisp Settings/`: Settings window, keyboard and quick terminal panes
   - `macos/Sources/Features/Wisp Update/`: in-app updater
   - `macos/Sources/Features/Agent Monitor/`, `macos/Sources/Features/Share Output/`
+  - `macos/Sources/Features/SuperNode/`: the canvas; commit drafts are in `SuperNodeCommitDraft.swift`
+  - `macos/Sources/Features/Keep Awake/`: keeps the Mac from sleeping while agents or commands run
+  - `macos/Sources/Features/Usage Meter/`: Claude Code tokens, read from its local transcripts only
+  - `macos/Sources/Features/Scheduled Runs/`: saved commands and prompts run at a time or interval.
+    Debug builds keep theirs in `schedules-debug.json`, and really run them.
 - Design of Wisp's own surfaces: `DESIGN.md` (look, components, render recipe, known gaps).
 - New keybinding actions go through `src/input/Binding.zig`, `src/apprt/action.zig`,
   `include/ghostty.h` (append to the end of `ghostty_action_tag_e`), `src/Surface.zig`,

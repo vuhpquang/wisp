@@ -69,6 +69,12 @@ user's config.
   `SuperNodeDiffView`, `SuperNodeEditorView` (+ `SuperNodeSyntax`), `SuperNodePalette`,
   `SuperNodePermissionView`, `SuperNodeUsage`, `SuperNodeWebView`.
 - `AgentMonitor` (list of splits running Claude Code / Codex / Gemini / Aider: working, waiting, idle).
+  On top of it, `ClaudeTodayBar` (today's tokens); in each row, `ClaudeContextMeter` (≈ % of the
+  context window, an estimate and marked as one).
+- `KeepAwake`: a grey "Awake" pill in the titlebar while the Mac is kept awake; clicking it lists the
+  work that keeps it awake and the modes (`KeepAwakePopover`). No pill when nothing is held.
+- `ScheduledRunsWindow` (list with a switch per schedule) and `ScheduleEditor` (grouped form). An
+  orange shield marks a schedule whose command skips Claude's permission prompts.
 - `WispUpdateBanner`, `WispChangelog`, `WispSettings` (+ `WispKeybindings`), `WispAboutView`.
 
 ## 6. Layout and density
@@ -112,6 +118,12 @@ switch (see gaps).
 Debug build in `macos/` (`zig build -Demit-macos-app=false` when Zig changed, then
 `xcodebuild -target Ghostty -configuration Debug`). Synthetic mouse events don't reach a background
 debug app, so **the owner tests interactions and sends screenshots**.
+
+Wisp's own windows open at launch in a debug build with
+`WISP_OPEN=agents,schedules,editor,awake,settings,commit,secrets` (`WispDebugWindows.swift`;
+`WISP_DIFF_FOLDER` is the repository of the commit node). Start the binary in the build itself, then
+`screencapture -x -o -l <window number>`. The appearance follows the terminal theme: run it once with
+a `GHOSTTY_CONFIG_PATH` with a light background and once with a dark one.
 
 Not a render step: `scripts/install-wisp.sh` installs a **preview** into `/Applications` for the owner
 (keeps the running Wisp; used after its next restart). Run it only when a change is finished, per the

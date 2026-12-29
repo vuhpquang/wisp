@@ -4,6 +4,37 @@ Wisp's own changes. The terminal underneath follows upstream Ghostty, merged wee
 Wisp shows the new sections of this file after it updates itself; the build scripts
 take the version from the first heading.
 
+## 0.4.0 - 2026-12-29
+
+### Keep Awake
+- Wisp can keep your Mac from sleeping while agents work, while agents or commands run, or until you
+  turn it off. It's off until you choose, in Window > Keep Awake or Settings > Agents.
+- An "Awake" pill in the titlebar shows when the Mac is kept awake. Click it to see what's running.
+- The Mac can sleep again about half a minute after the work ends, and right away when Wisp quits.
+  The display still turns off, and closing the lid still puts the Mac to sleep.
+
+### Agent Monitor
+- See today's Claude Code tokens at the top (⇧⌘A), and how full each session's context is. The
+  percentage is an estimate. Everything is read from files on your Mac.
+
+### SuperNode
+- The sparkles button in a Changes node drafts a commit message from your staged changes with your
+  own Claude Code. You edit it and commit yourself.
+- Wisp asks first when the changes look like they contain a password, a key or a .env file, and can
+  leave those files out.
+- The commit message field grows for longer messages.
+- The Changes node has the right background with a light theme.
+
+### Scheduled Runs
+- Run a saved command or Claude prompt on the days and time you pick, or every so often, in
+  Window > Scheduled Runs. It opens in a background tab and doesn't take you away from your work.
+- Pause, run now, edit or delete each one from the list, which also shows its next run and last result.
+- A run is skipped while the last one is still going. A run missed because the Mac was asleep or Wisp
+  was closed is skipped too, or runs once when you're back if you choose that.
+
+### Terminal (updated from upstream)
+- Updated colour themes.
+
 ## 0.3.6 - 2026-12-26
 
 ### Performance

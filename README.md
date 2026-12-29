@@ -37,7 +37,13 @@
 - Tabs that rang the bell, failed, or finished a long command while you were away get a red dot;
   <kbd>⌘J</kbd> jumps to the next one.
 - **Agent Monitor** (<kbd>⇧⌘A</kbd>) lists every split running Claude Code, Codex, Gemini or Aider
-  with whether it's working, waiting for you or idle.
+  with whether it's working, waiting for you or idle, how full its context is (an estimate) and the
+  Claude Code tokens used today. Read from Claude Code's files on your Mac, nothing is sent.
+- **Keep Awake** (Window menu) keeps the Mac from sleeping while agents work, while agents or
+  commands run, or until you turn it off. A pill in the titlebar shows when it does.
+- **Scheduled Runs** (Window menu) runs a saved command or Claude prompt in a tab, on the days and
+  time you pick or every so often. A run never starts while the last one is still going, and one
+  missed while the Mac slept is skipped unless you choose otherwise.
 - **Share a selection** as Markdown or as an image, or ask Claude, Claude Code, Codex or Gemini
   about it in a new split.
 
@@ -49,6 +55,10 @@
 - **In-app updates**: Wisp tells you when there's something new and rebuilds itself.
 
 ## Privacy
+
+Drafting a commit message in a SuperNode Changes node runs your own `claude` command, only when you
+click the button. It sends the staged diff and the last 10 commit subjects to Claude, and asks first
+when the diff looks like it has a password, a key or a `.env` file in it.
 
 Wisp sends anonymous usage data to [Pulse](https://pulse.vuhpquang.com), the developer's own
 analytics service: launches, updates, crashes (the error type and the function that crashed),
