@@ -272,6 +272,7 @@ class AppDelegate: NSObject,
         KeepAwake.shared.start()
 
         #if DEBUG
+        WispDebugWindows.openFromEnvironment()
         // PillDebugMenu.install(pillCenter: pillCenter, updateViewModel: updateViewModel)
         #endif
 
