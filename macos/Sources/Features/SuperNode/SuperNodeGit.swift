@@ -627,7 +627,11 @@ struct SuperNodePatchFile: Identifiable, Equatable {
                 hunkLines.append(line)
             } else if !header.isEmpty {
                 header.append(line)
-                if line.hasPrefix("+++ b/") { path = String(line.dropFirst(6)) }
+                if line.hasPrefix("+++ b/") {
+                    path = String(line.dropFirst(6))
+                    // git ends a name that has spaces with a tab.
+                    if path.last == "\t" { path.removeLast() }
+                }
             }
         }
         finishFile()

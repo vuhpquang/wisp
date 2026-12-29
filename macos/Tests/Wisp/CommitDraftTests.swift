@@ -42,7 +42,7 @@ struct CommitDraftTests {
     }
 
     /// Runs git for real: what it prints is what is checked and sent.
-    private func stagedFindings(_ before: [String: String], _ change: (URL) throws -> Void) throws -> [String: [String]] {
+    private func stagedFindings(_ before: [String: String], config: [String] = [], _ change: (URL) throws -> Void) throws -> [String: [String]] {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wisp-draft-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -51,6 +51,7 @@ struct CommitDraftTests {
         }
         for (path, text) in before { try Data(text.utf8).write(to: folder.appendingPathComponent(path)) }
         git("init", "-q")
+        if config.count == 2 { git("config", config[0], config[1]) }
         git("add", "-A")
         git("commit", "-q", "-m", "start")
         try change(folder)
@@ -101,6 +102,47 @@ struct CommitDraftTests {
         #expect(!SuperNodeSecretCheck.findings(in: [patch("app.yml", [line])]).isEmpty)
         #expect(SuperNodeSecretCheck.findings(in: [patch("app.py", ["+password = read_password()"])]).isEmpty)
         #expect(SuperNodeSecretCheck.findings(in: [patch("app.yml", ["+password: ${DB_PASSWORD}", "+tokens: 12"])]).isEmpty)
+    }
+
+    /// Forms that 0.4.1 missed. The value is made up and joined here, so no scanner takes it for a leak.
+    @Test(arguments: [
+        ("settings.py", "SECRET_KEY = '%'"), ("config.ts", "  secretKey: \"%\","), ("main.go", "password := \"%\""),
+        ("Config.swift", "static let apiKey: String = \"%\""), ("a.rb", "'password' => '%'"), ("a.js", "const token = `%`"),
+        ("deploy.sh", "curl -H 'Authorization: Bearer %' x"), ("Dockerfile", "ENV DB_PASSWORD=%"), ("deploy.sh", "export db_password=%"),
+        ("x.service", "Environment=API_TOKEN=%"), ("a.py", "client_secret_value = \"%\""), ("a.sh", "login --password %"),
+        ("a.ts", "\"https://chat.example.com/messages?key=x&token=%\""), ("a.ts", "url = 'redis://:%@cache/0'"),
+        (".dev.vars", "FOO=%"), (".env-prod", "FOO=%"), ("terraform.tfstate", "%"), ("my notes.yml", "db_password: %"),
+    ])
+    func commonFormsAreFlagged(path: String, line: String) {
+        let value = "abcd1234" + "efgh5678" + "IJKL"
+        #expect(!SuperNodeSecretCheck.findings(in: [patch(path, ["+" + line.replacingOccurrences(of: "%", with: value)])]).isEmpty)
+    }
+
+    @Test(arguments: [
+        ("a.ts", "tokenType: \"refresh\","), ("a.ts", "tokenUrl: \"https://example.com/oauth2/token\""),
+        ("en.json", "\"password\": \"Enter your password\""), ("a.py", "connect(password=settings.password)"),
+        ("a.md", "This is a basic internationalization guide"), ("a.swift", "let secretName = \"my-secret\""),
+        ("ci.yml", "token: ${{ secrets.GITHUB_TOKEN }}"), ("a.swift", "let maxTokens = 1000000000"), ("a.sh", "export TOKEN=$(cat file)"),
+    ])
+    func harmlessNamesAreNotFlagged(path: String, line: String) {
+        #expect(SuperNodeSecretCheck.findings(in: [patch(path, ["+" + line])]).isEmpty)
+    }
+
+    /// One pattern took time with the square of the length: 22 s for 40,000 characters.
+    @Test func aVeryLongLineIsCheckedQuickly() {
+        let long = "+" + String(repeating: "abc3", count: 50_000)
+        let started = Date()
+        let findings = SuperNodeSecretCheck.findings(in: [patch("a.js", [long, "+password = \"abcd1234" + "efgh\""])])
+        #expect(!findings.isEmpty)
+        #expect(Date().timeIntervalSince(started) < 10)
+    }
+
+    @Test func gitSettingsDontChangeTheNames() throws {
+        let found = try stagedFindings(["a.txt": "one\n"], config: ["diff.noprefix", "true"]) {
+            try Data("X=1\n".utf8).write(to: $0.appendingPathComponent("b.env"))
+            try Data("two\n".utf8).write(to: $0.appendingPathComponent("a.txt"))
+        }
+        #expect(found == ["b.env": [".env file"]])
     }
 
     @Test func ordinaryCodeIsNotFlagged() {

@@ -54,47 +54,79 @@ enum SuperNodeSecretCheck {
     /// What kind of private file a path is, or nil.
     static func privateFile(_ path: String) -> String? {
         let name = (path as NSString).lastPathComponent.lowercased()
-        if name == ".env" || name.hasPrefix(".env.") || name.hasSuffix(".env") || name == ".envrc" {
+        // .env, .env.local, .env-prod and Cloudflare's .dev.vars, but not .environment.
+        let isEnv = name.hasPrefix(".env") && name.dropFirst(4).first?.isLetter != true
+        if isEnv || name.hasSuffix(".env") || name == ".envrc" || name.hasPrefix(".dev.vars") {
             // Templates hold names without values.
             let template = ["example", "sample", "template", "dist"].contains { name.contains($0) }
             return template ? nil : ".env file"
         }
-        if ["pem", "p12", "pfx", "key", "keystore", "jks", "mobileprovision", "p8"].contains((name as NSString).pathExtension) {
+        let suffix = (name as NSString).pathExtension
+        if ["pem", "p12", "pfx", "key", "keystore", "jks", "mobileprovision", "p8", "ppk", "kdbx", "ovpn"].contains(suffix) {
             return "key file"
         }
-        if ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"].contains(name) { return "SSH key" }
-        if [".netrc", ".npmrc", ".pypirc", ".pgpass", "credentials", "credentials.json", "secrets.json",
-            "secrets.yml", "secrets.yaml", "service-account.json"].contains(name) {
+        if ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_ecdsa_sk"].contains(name) { return "SSH key" }
+        if suffix == "tfstate" || name.hasSuffix(".tfstate.backup") { return "Terraform state" }
+        if [".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".git-credentials", ".vault_pass", "credentials", "kubeconfig",
+            "secrets.json", "secrets.yml", "secrets.yaml", "service-account.json", "service_account.json",
+            "serviceaccountkey.json"].contains(name)
+            || (suffix == "json" && (name.contains("credentials") || name.hasPrefix("client_secret"))) {
             return "credentials file"
         }
         return nil
     }
 
+    // Every repeat in the patterns has an upper limit, or starts at a fixed text or
+    // the start of a line. Without that, one long line of a minified file takes minutes.
+
+    /// Names that usually hold a secret.
+    private static let word = "(?:password|passwd|passphrase|pwd|secret|token|credential|api[_-]?key|private[_-]?key|access[_-]?key|auth[_-]?key"
+        + "|signing[_-]?key|encryption[_-]?key)"
+    /// "=", ":", ":=" or "=>", with a type in front or not: `apiKey: String = `.
+    private static let assign = #"["'`]?\s{0,8}(?::\s{0,4}[\w.<>?\[\]]{1,40}\s{0,8})?(?::=|=>|=|:)\s{0,8}[bfru@]{0,2}["'`]"#
+    private static let quotedValue = #"(?:[^"'`\s]{8,512}["'`]|[^"'`\s]{512})"#
+
     /// Files where a value stands without quotes. In code that would be a variable.
+    /// "" is for names without an extension, such as Dockerfile.
     private static let configExtensions: Set<String> = [
         "yml", "yaml", "properties", "ini", "toml", "conf", "cfg", "config", "tfvars", "txt",
+        "sh", "bash", "zsh", "fish", "service", "vars", "",
     ]
 
     private static let configPatterns = compile([
-        // db_password: hunter2hunter2
-        ("password or key", #"(?im)^[\s-]*[\w.-]*(password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]*\s*[:=][ \t]*(?!["']?[$<{])[^\s"']{8,}\s*$"#),
+        // db_password: hunter2hunter2, export api_key=…, ENV db_password …
+        ("password or key", #"(?im)^[ \t-]{0,80}(?:(?:export|env|arg|local|readonly|declare|set)[ \t]+)?[\w.-]{0,80}"# + word
+            + #"[\w.-]{0,40}[ \t]{0,8}[:=][ \t]{0,8}(?!["']?[$<{(])["']?[^\s"']{8}[^\s"']*["']?\s*$"#),
     ])
 
     private static let patterns = compile([
-        ("private key", #"-----BEGIN [A-Z ]*PRIVATE KEY"#),
-        ("AWS key", #"\b(AKIA|ASIA)[0-9A-Z]{16}\b"#),
-        ("GitHub token", #"\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"#),
-        ("GitLab token", #"\bglpat-[A-Za-z0-9_-]{16,}"#),
-        ("API key", #"\b(sk|pk|rk)[-_](ant|proj|live|test)[-_][A-Za-z0-9_-]{12,}"#),
-        ("API key", #"\bsk-[A-Za-z0-9]{32,}"#),
-        ("Google API key", #"\bAIza[A-Za-z0-9_-]{30,}"#),
-        ("Slack token", #"\bxox[abeoprs]-[A-Za-z0-9-]{10,}"#),
-        ("access token", #"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"#),
-        ("password in a URL", #"[a-z][a-z0-9+.-]*://[^\s/:@"']+:[^\s/@"'$<{]{4,}@"#),
-        // password = "…", "apiKey": '…'
-        ("password or key", #"(?i)(password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key)["']?\s*[:=]\s*["'](?![$<{])[^"'\s]{8,}["']"#),
-        // API_TOKEN=…, as in shell files.
-        ("password or key", #"(?m)^\s*(export\s+)?[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*=(?!["']?[$<{])[^\s"']{8,}"#),
+        ("private key", #"-----BEGIN [A-Z ]{0,40}PRIVATE KEY"#),
+        ("private key", #"\bAGE-SECRET-KEY-1[A-Z0-9]{40}"#),
+        ("AWS key", #"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#),
+        ("GitHub token", #"\b(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30})"#),
+        ("GitLab token", #"\bgl(?:pat|rt|dt|ptt|cbt|soat)-[A-Za-z0-9_-]{16}"#),
+        ("API key", #"\b(?:sk|pk|rk)[-_](?:ant|proj|live|test)[-_][A-Za-z0-9_-]{12}"#),
+        ("API key", #"\bsk-[A-Za-z0-9]{32}"#),
+        ("API key", #"\b(?:npm_|hf_|shpat_|sbp_|dop_v1_)[A-Za-z0-9]{30}"#),
+        ("API key", #"\b(?:whsec_|sb_secret_|pypi-|GOCSPX-|ya29\.)[A-Za-z0-9_+/-]{20}"#),
+        ("API key", #"\bSG\.[A-Za-z0-9_-]{16,64}\.[A-Za-z0-9_-]{16}"#),
+        ("API key", #"\bAccountKey=[A-Za-z0-9+/=]{40}"#),
+        ("Google API key", #"\bAIza[A-Za-z0-9_-]{30}"#),
+        ("Slack token", #"\bxox[abeoprs]-[A-Za-z0-9-]{10}"#),
+        ("bot token", #"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{30}"#),
+        ("webhook", #"hooks\.slack\.com/services/\w{6}|discord(?:app)?\.com/api/webhooks/[0-9]{6}"#),
+        ("access token", #"\beyJ[A-Za-z0-9_-]{10,4096}\.eyJ[A-Za-z0-9_-]{10}"#),
+        ("access token", #"(?i)\b(?:bearer|basic)\s{1,4}(?=[A-Za-z._~+/=-]{0,200}[0-9])[A-Za-z0-9._~+/=-]{16}"#),
+        ("token in a URL", #"(?i)[?&](?:[a-z_-]{0,20}token|[a-z_-]{0,20}key|secret|sig|signature|password)=[\w%.~+/-]{16}"#),
+        ("password in a URL", #"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s/:@"']{0,100}:[^\s/@"'$<{]{4,200}@"#),
+        // password = "…", "apiKey": '…', token := "…"
+        ("password or key", "(?i)" + word + assign + #"(?![$<{%])"# + quotedValue),
+        // secretKey: "…". Many names only contain the word (tokenType: "refresh"), so the value must look like a key.
+        ("password or key", "(?i)" + word + #"[\w-]{1,40}"# + assign + #"(?![$<{%]|https?://)(?=[^"'`\s0-9]{0,200}[0-9]|[^"'`\s]{20})"# + quotedValue),
+        // API_TOKEN=…, also after ENV, export or -e.
+        ("password or key", #"(?<![\w.])[A-Z0-9_]{0,60}(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]{0,40}=(?!["']?[$<{(])["']?[^\s"']{8}"#),
+        // --password …
+        ("password or key", #"(?i)(?<![\w-])--[\w-]{0,30}"# + word + #"[\w-]{0,20}[= ]["']?(?![$<{(])(?=[^\s"'0-9]{0,200}[0-9])[^\s"']{8}"#),
     ])
 
     private static func compile(_ patterns: [(String, String)]) -> [(kind: String, regex: NSRegularExpression)] {
@@ -281,7 +313,10 @@ extension SuperNodeGit {
     /// The staged changes as a patch, for a commit message.
     static func stagedPatch(in directory: String) -> [SuperNodePatchFile] {
         let patch = run(
-            ["-c", "core.quotePath=false", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-M"],
+            // Set what the user's git config could change: names are read from the
+            // a/ and b/ prefixes, and a submodule is its commit, not its contents.
+            ["-c", "core.quotePath=false", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
+             "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"],
             in: directory)
         return SuperNodePatchFile.parse(patch.output)
     }
