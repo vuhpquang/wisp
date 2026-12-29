@@ -267,7 +267,8 @@ class AppDelegate: NSObject,
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [ghostty] in TabWarm.prepare(ghostty) }
         installAgentMonitorMenuItem()
         SuperNodeController.installMenuItem()
-        // Wisp: Window > Keep Awake.
+        // Wisp: Window > Keep Awake and Scheduled Runs.
+        ScheduleStore.shared.start()
         KeepAwake.shared.start()
 
         #if DEBUG

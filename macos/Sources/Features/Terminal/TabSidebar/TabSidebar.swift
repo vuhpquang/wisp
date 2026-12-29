@@ -1714,6 +1714,7 @@ private struct TabWorkspaceBar: View {
                 Button("Agent Monitor") { AgentMonitorWindowController.shared.toggle() }
                 Button("Process Monitor") { ProcessMonitorWindowController.shared.toggle() }
                 KeepAwakeMenu()
+                Button("Scheduled Runs") { ScheduledRunsWindowController.shared.show() }
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 12, weight: .medium))
@@ -2042,6 +2043,7 @@ private struct TabSidebarBackgroundMenu: View {
         Button("Agent Monitor") { AgentMonitorWindowController.shared.toggle() }
         Button("Process Monitor") { ProcessMonitorWindowController.shared.toggle() }
         KeepAwakeMenu()
+        Button("Scheduled Runs") { ScheduledRunsWindowController.shared.show() }
         Button("Settings…") { WispSettingsWindowController.shared.show() }
     }
 }
