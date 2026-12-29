@@ -247,7 +247,12 @@ final class SuperNodeGitModel: ObservableObject {
     /// The last error or result, such as a failed push.
     @Published var message: String?
     @Published private(set) var isBusy = false
+    /// Whether Claude is writing a commit message.
+    @Published private(set) var isDrafting = false
+    /// What was in the message field before a draft replaced it.
+    @Published private(set) var replacedMessage: String?
 
+    private var drafter: SuperNodeCommitDrafter?
     private(set) var directory: String?
     private var patchText = ""
     private var refreshing = false
@@ -258,6 +263,8 @@ final class SuperNodeGitModel: ObservableObject {
 
     func setDirectory(_ directory: String?) {
         guard directory != self.directory else { return }
+        cancelDraft()
+        replacedMessage = nil
         self.directory = directory
         selection = nil
         status = SuperNodeGit.Status()
@@ -390,9 +397,89 @@ final class SuperNodeGitModel: ObservableObject {
     private func runCommit(_ text: String) {
         perform(["commit", "-m", text]) { [weak self] in
             self?.commitMessage = ""
+            self?.replacedMessage = nil
             self?.message = nil
         }
     }
+
+    // MARK: Commit message drafts
+
+    /// What to send when the staged changes look like they hold secrets.
+    enum SecretChoice {
+        case sendAll, leaveOut, cancel
+    }
+
+    /// Has Claude write a message for the staged changes and puts it in the
+    /// message field to edit. Nothing is committed. `ask` decides what happens
+    /// when the changes look like they hold secrets, before anything is sent.
+    func draftMessage(ask: @escaping ([SuperNodeSecretCheck.Finding], _ canLeaveOut: Bool, @escaping (SecretChoice) -> Void) -> Void) {
+        guard let directory, !isDrafting else { return }
+        isDrafting = true
+        message = nil
+        let drafter = SuperNodeCommitDrafter()
+        self.drafter = drafter
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let files = SuperNodeGit.stagedPatch(in: directory)
+            let subjects = SuperNodeGit.recentSubjects(in: directory)
+            let findings = SuperNodeSecretCheck.findings(in: files)
+            DispatchQueue.main.async {
+                guard let self, self.drafter === drafter else { return }
+                guard !files.isEmpty else {
+                    self.finishDraft(drafter, .failure(.init(message: "Stage the changes to describe first.")))
+                    return
+                }
+                guard !findings.isEmpty else {
+                    self.send(files, subjects: subjects, with: drafter)
+                    return
+                }
+                let flagged = Set(findings.map(\.path))
+                let rest = files.filter { !flagged.contains($0.path) }
+                ask(findings, !rest.isEmpty) { [weak self] choice in
+                    guard let self, self.drafter === drafter else { return }
+                    switch choice {
+                    case .sendAll: self.send(files, subjects: subjects, with: drafter)
+                    case .leaveOut: self.send(rest, subjects: subjects, with: drafter)
+                    case .cancel: self.cancelDraft()
+                    }
+                }
+            }
+        }
+    }
+
+    private func send(_ files: [SuperNodePatchFile], subjects: [String], with drafter: SuperNodeCommitDrafter) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = drafter.draft(SuperNodeCommitPrompt.text(files: files, recentSubjects: subjects))
+            DispatchQueue.main.async { self?.finishDraft(drafter, result) }
+        }
+    }
+
+    private func finishDraft(_ drafter: SuperNodeCommitDrafter, _ result: Result<String, SuperNodeCommitDrafter.Failure>) {
+        guard self.drafter === drafter else { return }
+        self.drafter = nil
+        isDrafting = false
+        switch result {
+        case .success(let text):
+            replacedMessage = commitMessage.isEmpty ? nil : commitMessage
+            commitMessage = text
+        case .failure(let failure):
+            if !failure.message.isEmpty { message = failure.message }
+        }
+    }
+
+    func cancelDraft() {
+        drafter?.cancel()
+        drafter = nil
+        if isDrafting { isDrafting = false }
+    }
+
+    /// Puts back what was typed before the draft.
+    func restoreReplacedMessage() {
+        guard let replacedMessage else { return }
+        commitMessage = replacedMessage
+        self.replacedMessage = nil
+    }
+
+    // MARK: Remote and branches
 
     func push() {
         if status.hasUpstream {

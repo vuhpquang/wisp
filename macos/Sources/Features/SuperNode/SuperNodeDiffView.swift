@@ -11,14 +11,15 @@ final class SuperNodeDiffView: SuperNodeNodeView {
 
     override init(item: SuperNodeItem) {
         super.init(item: item)
-        layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        updateBackground()
 
         let content = SuperNodeDiffBody(
             model: model,
             onOpen: { [weak self] change in self?.open(change) },
             onDiscard: { [weak self] changes in self?.confirmDiscard(changes) },
             onDiscardHunk: { [weak self] hunk, file in self?.confirmDiscard(hunk, of: file) },
-            onNewBranch: { [weak self] in self?.promptNewBranch() })
+            onNewBranch: { [weak self] in self?.promptNewBranch() },
+            onDraft: { [weak self] in self?.draftMessage() })
         body = NSHostingView(rootView: content)
 
         header.addButton(symbol: "folder", tooltip: "Choose a folder", target: self, action: #selector(chooseFolder))
@@ -34,6 +35,17 @@ final class SuperNodeDiffView: SuperNodeNodeView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBackground()
+    }
+
+    private func updateBackground() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        }
     }
 
     /// The repository shown: the folder of a connected terminal, or the folder
@@ -73,6 +85,7 @@ final class SuperNodeDiffView: SuperNodeNodeView {
 
     override func tearDown() {
         cancellables.removeAll()
+        model.cancelDraft()
     }
 
     @objc private func chooseFolder() {
@@ -132,6 +145,38 @@ final class SuperNodeDiffView: SuperNodeNodeView {
         }
     }
 
+    private func draftMessage() {
+        WispTelemetry.featureOpened("commit_draft")
+        model.draftMessage { [weak self] findings, canLeaveOut, answer in
+            guard let window = self?.window else { return answer(.cancel) }
+            Self.secretAlert(findings, canLeaveOut: canLeaveOut).beginSheetModal(for: window) { response in
+                // Buttons: Leave Out (when possible), Cancel, Send Anyway.
+                switch (response, canLeaveOut) {
+                case (.alertFirstButtonReturn, true): answer(.leaveOut)
+                case (.alertSecondButtonReturn, false), (.alertThirdButtonReturn, true): answer(.sendAll)
+                default: answer(.cancel)
+                }
+            }
+        }
+    }
+
+    /// Asks before changes that look private are sent to Claude. Sending them is
+    /// never the default button.
+    static func secretAlert(_ findings: [SuperNodeSecretCheck.Finding], canLeaveOut: Bool) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Send changes that may contain secrets to Claude?"
+        let lines = findings.prefix(8).map { "\($0.path): \($0.kind)" }
+        let more = findings.count > 8 ? "\n… and \(findings.count - 8) more" : ""
+        alert.informativeText = lines.joined(separator: "\n") + more
+        if canLeaveOut { alert.addButton(withTitle: "Leave Out These Files") }
+        alert.addButton(withTitle: "Cancel").keyEquivalent = canLeaveOut ? "\u{1b}" : "\r"
+        let send = alert.addButton(withTitle: "Send Anyway")
+        send.keyEquivalent = ""
+        send.hasDestructiveAction = true
+        return alert
+    }
+
     private func promptNewBranch() {
         canvas?.prompt(title: "New Branch", message: "Create a branch from the current one and switch to it.", value: "") { [weak self] name in
             guard !name.isEmpty else { return }
@@ -148,6 +193,7 @@ private struct SuperNodeDiffBody: View {
     let onDiscard: ([SuperNodeGit.Change]) -> Void
     let onDiscardHunk: (SuperNodePatchFile.Hunk, SuperNodePatchFile) -> Void
     let onNewBranch: () -> Void
+    let onDraft: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -199,10 +245,14 @@ private struct SuperNodeDiffBody: View {
                     .foregroundStyle(.secondary)
             }
 
-            TextField("Commit message", text: $model.commitMessage)
+            // Grows with a drafted message that has a body. Return commits, ⌥Return adds a line.
+            TextField("Commit message", text: $model.commitMessage, axis: .vertical)
+                .lineLimit(1...6)
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.small)
                 .onSubmit { model.commit(stagingAll: commitsAll) }
+
+            draftButton
 
             Button(commitsAll ? "Commit All" : "Commit") {
                 model.commit(stagingAll: commitsAll)
@@ -234,6 +284,27 @@ private struct SuperNodeDiffBody: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
+    }
+
+    /// Has Claude draft the message. While it writes the button stops it; after a
+    /// draft replaced something typed, a second button brings that back.
+    @ViewBuilder
+    private var draftButton: some View {
+        if model.isDrafting {
+            Button(action: model.cancelDraft) {
+                ProgressView().controlSize(.mini).frame(width: 20, height: 18)
+            }
+            .buttonStyle(.plain)
+            .help("Stop drafting")
+            .accessibilityLabel("Stop drafting")
+        } else {
+            if model.replacedMessage != nil {
+                iconButton("arrow.uturn.backward", "Bring back what you typed", action: model.restoreReplacedMessage)
+            }
+            iconButton("sparkles", model.status.staged.isEmpty ? "Stage changes to draft a message" : "Draft Message with Claude", action: onDraft)
+                .disabled(model.status.staged.isEmpty || model.isBusy)
+                .opacity(model.status.staged.isEmpty ? 0.4 : 1)
+        }
     }
 
     private var branchMenu: some View {
