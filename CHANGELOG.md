@@ -4,6 +4,14 @@ Wisp's own changes. The terminal underneath follows upstream Ghostty, merged wee
 Wisp shows the new sections of this file after it updates itself; the build scripts
 take the version from the first heading.
 
+## 0.4.1 - 2026-12-29
+
+### SuperNode
+- Before drafting a commit message, Wisp now also notices a private file that was renamed, a secret in
+  the line shown next to a change, passwords without quotes in config files, and private files listed
+  after a file with Windows line ends. 0.4.0 could send these to Claude without asking.
+- Files with Windows line ends show line by line in a Changes node.
+
 ## 0.4.0 - 2026-12-29
 
 ### Keep Awake
