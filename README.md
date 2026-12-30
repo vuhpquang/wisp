@@ -112,7 +112,7 @@ scripts/release-wisp.sh 0.2.0
 ```
 
 builds the app, tags `wisp-v0.2.0` and publishes a GitHub release with the changes since the last
-one.
+one. Then it deletes the local build and its cache, so the next build starts from scratch.
 
 ## License
 

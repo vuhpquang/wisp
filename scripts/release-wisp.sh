@@ -62,3 +62,7 @@ git push origin "$tag"
 
 echo "==> Creating the GitHub release"
 gh release create "$tag" "$zip" --repo "$repo" --title "Wisp $version" --notes-file "$out/notes.md"
+
+# The release lives on GitHub now, so drop the local build and its cache.
+echo "==> Removing the local build"
+rm -rf "$out" macos/build macos/GhosttyKit.xcframework zig-out .zig-cache || true
