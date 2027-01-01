@@ -90,8 +90,9 @@ and popovers. No Liquid Glass of Wisp's own.
 
 ## 8. Motion
 
-Sidebar slide-in/out when floating, hover previews, list reorders by drag. No Wisp-wide animation
-switch (see gaps).
+Sidebar slide-in/out when floating, hover previews, list reorders by drag. Every animation in a Wisp
+folder goes through `withWispAnimation` (`WispMotion.swift`), which shows the change at once while
+Reduce Motion is on. Don't call `withAnimation` there.
 
 ## 9. States
 
@@ -120,9 +121,10 @@ Debug build in `macos/` (`zig build -Demit-macos-app=false` when Zig changed, th
 debug app, so **the owner tests interactions and sends screenshots**.
 
 Wisp's own windows open at launch in a debug build with
-`WISP_OPEN=agents,schedules,editor,awake,settings,commit,secrets` (`WispDebugWindows.swift`;
-`WISP_DIFF_FOLDER` is the repository of the commit node). Start the binary in the build itself, then
-`screencapture -x -o -l <window number>`. The appearance follows the terminal theme: run it once with
+`WISP_OPEN=about,changelog,agents,schedules,editor,awake,settings,commit,secrets` (`WispDebugWindows.swift`;
+`WISP_DIFF_FOLDER` is the repository of the commit node and the folder of the changelog). Give it its own
+`HOME`, `CFFIXED_USER_HOME` and `GHOSTTY_USER_DEFAULTS_SUITE`, so it reads and writes
+nothing of the running Wisp. Start the binary in the build itself, then `screencapture -x -o -l <window number>`. The appearance follows the terminal theme: run it once with
 a `GHOSTTY_CONFIG_PATH` with a light background and once with a dark one.
 
 Not a render step: `scripts/install-wisp.sh` installs a **preview** into `/Applications` for the owner
@@ -131,8 +133,9 @@ hub's "Preview first" rule — never to look at UI while working.
 
 ## 12. Known gaps
 
-- **Render not verified** in this pass (no screenshots; written from code, `README.md` and
-  `AGENTS.md`).
+- **Rendered 2027-01-01** (light and dark): the sidebar with one tab, About, What's New, Agent Monitor
+  (empty), Scheduled Runs, the schedule editor, Keep Awake, Settings (Appearance, Agents), the commit
+  node and the secrets alert. **Never rendered:** the sidebar with groups, pinned tabs and previews, the
+  floating sidebar, the SuperNode canvas, board and chat, the update banner, the other Settings panes.
 - **No token source** for Wisp's surfaces: ≈ 100 fixed font sizes and scattered radii (6/7/8/9/12).
   A small `WispTheme` in a Wisp folder would let new UI stop adding literals.
-- No Wisp-wide animation switch / Reduce Motion handling for the sidebar slide-in.

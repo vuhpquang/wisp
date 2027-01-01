@@ -5,8 +5,8 @@ import SwiftUI
 /// Opens Wisp's own windows at launch, so a debug build can be looked at
 /// without a mouse (clicks sent by a script don't reach a background app).
 ///
-/// `WISP_OPEN=agents,schedules,editor,awake,settings,commit,secrets` lists the
-/// windows and `WISP_DIFF_FOLDER` is the repository of the commit window. The
+/// `WISP_OPEN=about,changelog,agents,schedules,editor,awake,settings,commit,secrets` lists the
+/// windows and `WISP_DIFF_FOLDER` is the repository of the commit and changelog windows. The
 /// appearance follows the terminal theme, so for light and dark start it with
 /// a `GHOSTTY_CONFIG_PATH` whose background is light or dark. Take pictures with
 /// `screencapture -l <window number>`.
@@ -24,6 +24,13 @@ enum WispDebugWindows {
 
     private static func open(_ name: String, folder: String?) {
         switch name {
+        case "about":
+            AboutController.shared.show()
+        case "changelog":
+            // A debug build has no CHANGELOG.md of its own: take the one in WISP_DIFF_FOLDER.
+            let file = URL(fileURLWithPath: folder ?? "").appendingPathComponent("CHANGELOG.md")
+            let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            WispChangelogWindowController.shared.show(Array(WispChangelog.parse(text).prefix(2)))
         case "agents":
             AgentMonitorWindowController.shared.toggle()
         case "schedules":
