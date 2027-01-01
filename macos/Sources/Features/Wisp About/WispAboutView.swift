@@ -15,7 +15,7 @@ struct WispAboutView: View {
     private static let authorURL = URL(string: "https://vuhpquang.com")!
     private static let githubURL = URL(string: "https://github.com/vuhpquang")!
     private static let linkedInURL = URL(string: "https://www.linkedin.com/in/vuhpquang/")!
-    private static let copyright = "© 2026 Ha Phung Quang Vu"
+    private static let copyright = "© 2026–2027 Ha Phung Quang Vu"
     private static let ghosttyURL = URL(string: "https://github.com/ghostty-org/ghostty")!
 
     private let info = Bundle.main.infoDictionary ?? [:]
@@ -101,10 +101,10 @@ struct WispAboutView: View {
                     Link("Ghostty", destination: Self.ghosttyURL)
                     Text("by Mitchell Hashimoto")
                 }
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .padding(.top, 2)
                 Text(Self.copyright)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
             .font(.caption)
         }
