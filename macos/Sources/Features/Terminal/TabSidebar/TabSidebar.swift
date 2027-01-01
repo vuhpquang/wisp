@@ -126,7 +126,7 @@ final class TabSidebarState: ObservableObject {
 
     private func apply(enabled: Bool) {
         guard enabled != isEnabled else { return }
-        withAnimation(.easeInOut(duration: 0.18)) {
+        withWispAnimation(.easeInOut(duration: 0.18)) {
             isEnabled = enabled
             isRevealed = false
         }
@@ -148,7 +148,7 @@ final class TabSidebarState: ObservableObject {
             return false
         }
 
-        withAnimation(.easeInOut(duration: 0.18)) {
+        withWispAnimation(.easeInOut(duration: 0.18)) {
             isPinned.toggle()
             isRevealed = false
         }
@@ -170,7 +170,7 @@ final class TabSidebarState: ObservableObject {
     var keepsRevealed = false {
         didSet {
             guard !isPinned, keepsRevealed != oldValue else { return }
-            withAnimation(.easeOut(duration: 0.15)) { isRevealed = keepsRevealed }
+            withWispAnimation(.easeOut(duration: 0.15)) { isRevealed = keepsRevealed }
         }
     }
 
@@ -180,9 +180,9 @@ final class TabSidebarState: ObservableObject {
 
         let x = event.locationInWindow.x
         if !isRevealed, x <= Self.revealEdge {
-            withAnimation(.easeOut(duration: 0.15)) { isRevealed = true }
+            withWispAnimation(.easeOut(duration: 0.15)) { isRevealed = true }
         } else if isRevealed, x > width + 32 {
-            withAnimation(.easeIn(duration: 0.15)) { isRevealed = false }
+            withWispAnimation(.easeIn(duration: 0.15)) { isRevealed = false }
         }
     }
 }
@@ -630,7 +630,7 @@ final class TabSidebarModel: ObservableObject {
     }
 
     func toggleCollapsed(_ groupID: UUID) {
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withWispAnimation(.easeInOut(duration: 0.22)) {
             TabGroupStore.shared.update(groupID) { $0.isCollapsed.toggle() }
         }
     }
@@ -1741,7 +1741,7 @@ private struct TabWorkspaceDropDelegate: DropDelegate {
 
     func dropEntered(info: DropInfo) {
         guard let dragging = model.draggingWorkspace, dragging != target else { return }
-        withAnimation(.easeInOut(duration: 0.15)) {
+        withWispAnimation(.easeInOut(duration: 0.15)) {
             TabWorkspaceStore.shared.move(dragging, to: target)
         }
     }

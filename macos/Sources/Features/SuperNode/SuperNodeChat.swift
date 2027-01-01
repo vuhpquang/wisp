@@ -476,7 +476,7 @@ struct SuperNodeChatPanel: View {
                 .padding(12)
             }
             .onChange(of: chat.messages.count) { _ in
-                withAnimation { proxy.scrollTo(chat.isRunning ? AnyHashable("working") : AnyHashable(chat.messages.last?.id), anchor: .bottom) }
+                withWispAnimation { proxy.scrollTo(chat.isRunning ? AnyHashable("working") : AnyHashable(chat.messages.last?.id), anchor: .bottom) }
             }
         }
     }
