@@ -4,6 +4,20 @@ Wisp's own changes. The terminal underneath follows upstream Ghostty, merged wee
 Wisp shows the new sections of this file after it updates itself; the build scripts
 take the version from the first heading.
 
+## 1.0.0 - 2027-01-01
+
+The first full version of Wisp.
+
+### Accessibility
+- Wisp's own animations follow Reduce Motion (System Settings > Accessibility > Display): the tab
+  sidebar slides in and out, groups fold and the SuperNode chat scrolls without movement while it's on.
+
+### Tabs
+- A new tab no longer shows the name Ghostty before its shell or program names it.
+
+### About
+- The credit and copyright lines are easier to read.
+
 ## 0.4.3 - 2026-12-29
 
 ### SuperNode
